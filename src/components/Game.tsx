@@ -1,0 +1,1153 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { saveAs } from "file-saver";
+import type { Nostalgist } from "nostalgist";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { ARCADE_CORES, ARCADE_CORE_MAP, ArcadeCoreId } from "../config/arcade-db";
+import {
+  ACTION_META,
+  KEY_PRESETS,
+  KeyPresetId,
+  StoredKeyConfig,
+  buildCodeLookup,
+  formatKeyCode,
+  getPresetConfig,
+  loadKeyConfig,
+  saveKeyConfig,
+} from "../config/keymap";
+import { launchArcadeEmulator } from "../emulator/create-arcade";
+import type {
+  ArcadeGameConfig,
+  ArcadeRuntimeSource,
+  LoadProgress,
+  SaveStateSlotMeta,
+} from "../sources";
+import {
+  ArcadeButtonId,
+  ArcadeTouchControls,
+} from "./ArcadeTouchControls";
+
+function detectTouchPrimaryDevice(): boolean {
+  if (typeof window === "undefined") return false;
+  const coarseOnly =
+    window.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches ??
+    false;
+  if (coarseOnly) return true;
+  const hasTouch =
+    "ontouchstart" in window || (navigator?.maxTouchPoints ?? 0) > 0;
+  const finePointer =
+    window.matchMedia?.("(pointer: fine)")?.matches ?? false;
+  return hasTouch && !finePointer;
+}
+
+function formatSlotTime(ts?: number): string {
+  if (!ts) return "";
+  try {
+    return new Date(ts).toLocaleString("ko-KR", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export interface GameProps {
+  game: ArcadeGameConfig;
+  source: ArcadeRuntimeSource;
+  onExit: () => void;
+  onCoreChanged?: (core: ArcadeCoreId) => void;
+}
+
+export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
+  const [activeCore, setActiveCore] = useState<ArcadeCoreId>(game.core);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadMessage, setLoadMessage] = useState<string>("에뮬레이터 준비 중...");
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [crtEnabled, setCrtEnabled] = useState(true);
+  const [fillScreen, setFillScreen] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
+  const [showControlsModal, setShowControlsModal] = useState(false);
+  const [keyConfig, setKeyConfig] = useState<StoredKeyConfig>(() =>
+    loadKeyConfig(),
+  );
+  const [rebindingAction, setRebindingAction] = useState<ArcadeButtonId | null>(
+    null,
+  );
+  const [showKeyHintBar, setShowKeyHintBar] = useState(true);
+  const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
+    detectTouchPrimaryDevice(),
+  );
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [slots, setSlots] = useState<SaveStateSlotMeta[]>([]);
+  const [toast, setToast] = useState<string>("");
+  const [toastActive, setToastActive] = useState(false);
+
+  const canvasHostRef = useRef<HTMLDivElement>(null);
+  const nostalgistRef = useRef<Nostalgist | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const isExitingRef = useRef(false);
+  const heldButtonsRef = useRef<Map<string, { button: ArcadeButtonId; player: 1 | 2 }>>(
+    new Map(),
+  );
+
+  const showToast = useCallback((message: string, duration = 2600) => {
+    setToast(message);
+    setToastActive(true);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastActive(false);
+    }, duration);
+  }, []);
+
+  const codeLookup = useMemo(() => buildCodeLookup(keyConfig), [keyConfig]);
+
+  const applyKeyConfig = useCallback((next: StoredKeyConfig) => {
+    setKeyConfig(next);
+    saveKeyConfig(next);
+  }, []);
+
+  const handleSelectKeyPreset = useCallback(
+    (presetId: Exclude<KeyPresetId, "custom">) => {
+      const next = getPresetConfig(presetId);
+      applyKeyConfig(next);
+      setRebindingAction(null);
+      const def = KEY_PRESETS.find((p) => p.id === presetId);
+      if (def) {
+        showToast(`⌨️ 키 프리셋 변경: ${def.name}`, 2200);
+      }
+    },
+    [applyKeyConfig, showToast],
+  );
+
+  const refreshSlots = useCallback(
+    async (core: ArcadeCoreId) => {
+      const list = await source.listSaveStateSlots(core).catch(() => []);
+      setSlots(list);
+    },
+    [source],
+  );
+
+  // Boot Nostalgist emulator whenever game or activeCore changes
+  useEffect(() => {
+    let cancelled = false;
+    isExitingRef.current = false;
+
+    const host = canvasHostRef.current;
+    if (!host) return;
+
+    // Fresh canvas element for each core launch
+    host.innerHTML = "";
+    const canvas = document.createElement("canvas");
+    canvas.className = "arcade-canvas";
+    canvas.tabIndex = 0;
+    host.appendChild(canvas);
+
+    setIsLoading(true);
+    setBootError(null);
+    setIsPaused(false);
+    setIsMuted(false);
+    setLoadMessage(`${game.romName} 준비 중...`);
+
+    const onProgress = (p: LoadProgress) => {
+      if (cancelled) return;
+      if (p.message) setLoadMessage(p.message);
+    };
+
+    refreshSlots(activeCore);
+
+    launchArcadeEmulator({
+      canvas,
+      core: activeCore,
+      source,
+      onProgress,
+      onCoreError: (msg) => {
+        if (cancelled) return;
+        setBootError(
+          `현재 코어(${ARCADE_CORE_MAP[activeCore].shortLabel})와 이 ROM 파일(${game.romName})의 롬셋이 일치하지 않습니다.\n(${msg})`,
+        );
+      },
+    })
+      .then((instance) => {
+        if (cancelled) {
+          try {
+            instance.exit({ removeCanvas: true });
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        nostalgistRef.current = instance;
+        setIsLoading(false);
+        canvas.focus();
+        const currentKeys = loadKeyConfig();
+        const b = currentKeys.bindings;
+        const moveHint = currentKeys.allowArrowFallback
+          ? `${formatKeyCode(b.up)}${formatKeyCode(b.left)}${formatKeyCode(b.down)}${formatKeyCode(b.right)}/방향키`
+          : `${formatKeyCode(b.up)}${formatKeyCode(b.left)}${formatKeyCode(b.down)}${formatKeyCode(b.right)}`;
+        showToast(
+          `${game.title} (${ARCADE_CORE_MAP[activeCore].shortLabel})\n이동: ${moveHint} · 공격/점프: ${formatKeyCode(b.b)} / ${formatKeyCode(b.a)} · 코인: ${formatKeyCode(b.select)} · 시작: ${formatKeyCode(b.start)}`,
+          3800,
+        );
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("[web-mame] launch failed:", err);
+        setIsLoading(false);
+        setBootError(
+          err instanceof Error
+            ? err.message
+            : "아케이드 ROM을 실행하는 중 오류가 발생했습니다.",
+        );
+      });
+
+    return () => {
+      cancelled = true;
+      const inst = nostalgistRef.current;
+      nostalgistRef.current = null;
+      if (inst) {
+        try {
+          inst.exit({ removeCanvas: true });
+        } catch {
+          // ignore
+        }
+      }
+      if (host) {
+        host.innerHTML = "";
+      }
+    };
+  }, [game, source, activeCore, refreshSlots, showToast]);
+
+  // Save SRAM automatically before leaving
+  const handleExit = useCallback(async () => {
+    if (isExitingRef.current) return;
+    isExitingRef.current = true;
+    const inst = nostalgistRef.current;
+    if (inst) {
+      try {
+        const sram = await inst.saveSRAM();
+        if (sram && sram.size > 0) {
+          await source.saveSram(activeCore, sram);
+        }
+      } catch {
+        // Not all arcade cores produce SRAM
+      }
+      try {
+        nostalgistRef.current = null;
+        inst.exit({ removeCanvas: true });
+      } catch {
+        // ignore
+      }
+    }
+    source.dispose?.();
+    onExit();
+  }, [activeCore, onExit, source]);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      showToast("전체 화면 전환이 차단되었습니다.");
+    }
+  }, [showToast]);
+
+  const handleInsertCoin = useCallback(
+    (player: 1 | 2 = 1) => {
+      const inst = nostalgistRef.current;
+      if (!inst) return;
+      inst.press({ button: "select", player, time: 110 }).catch(() => undefined);
+      showToast(player === 1 ? "🪙 1P 코인 투입!" : "🪙 2P 코인 투입!", 1200);
+    },
+    [showToast],
+  );
+
+  const handlePressStart = useCallback(
+    (player: 1 | 2 = 1) => {
+      const inst = nostalgistRef.current;
+      if (!inst) return;
+      inst.press({ button: "start", player, time: 110 }).catch(() => undefined);
+      showToast(player === 1 ? "▶ 1P START" : "▶ 2P START", 1200);
+    },
+    [showToast],
+  );
+
+  const handleTogglePause = useCallback(() => {
+    const inst = nostalgistRef.current;
+    if (!inst) return;
+    if (isPaused) {
+      inst.resume();
+      setIsPaused(false);
+      showToast("▶ 게임 재개", 1200);
+    } else {
+      inst.pause();
+      setIsPaused(true);
+      showToast("⏸ 일시 정지", 1200);
+    }
+  }, [isPaused, showToast]);
+
+  const handleToggleMute = useCallback(() => {
+    const inst = nostalgistRef.current;
+    if (!inst) return;
+    inst.sendCommand("MUTE");
+    setIsMuted((prev) => {
+      const next = !prev;
+      showToast(next ? "🔇 음소거" : "🔊 소리 켜짐", 1200);
+      return next;
+    });
+  }, [showToast]);
+
+  const handleRestart = useCallback(() => {
+    const inst = nostalgistRef.current;
+    if (!inst) return;
+    inst.restart();
+    setIsPaused(false);
+    setShowMenu(false);
+    showToast("🔄 머신 리셋", 1500);
+  }, [showToast]);
+
+  const handleSaveSlot = useCallback(
+    async (slot: number) => {
+      const inst = nostalgistRef.current;
+      if (!inst) return;
+      try {
+        const result = await inst.saveState();
+        await source.saveSaveState(
+          activeCore,
+          slot,
+          result.state,
+          result.thumbnail,
+        );
+        await refreshSlots(activeCore);
+        showToast(`💾 슬롯 ${slot} 저장 완료 (${source.storageLabel})`);
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? `저장 실패: ${err.message}`
+            : `슬롯 ${slot} 저장에 실패했습니다.`,
+        );
+      }
+    },
+    [activeCore, refreshSlots, showToast, source],
+  );
+
+  const handleLoadSlot = useCallback(
+    async (slot: number) => {
+      const inst = nostalgistRef.current;
+      if (!inst) return;
+      try {
+        const stateBlob = await source.loadSaveState(activeCore, slot);
+        if (!stateBlob) {
+          showToast(`슬롯 ${slot}에 저장된 데이터가 없습니다.`);
+          return;
+        }
+        await inst.loadState(stateBlob);
+        setShowMenu(false);
+        showToast(`📂 슬롯 ${slot} 불러오기 완료`);
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? `불러오기 실패: ${err.message}`
+            : `슬롯 ${slot} 불러오기에 실패했습니다.`,
+        );
+      }
+    },
+    [activeCore, showToast, source],
+  );
+
+  const handleSaveSramManual = useCallback(async () => {
+    const inst = nostalgistRef.current;
+    if (!inst) return;
+    try {
+      const sram = await inst.saveSRAM();
+      if (!sram || sram.size === 0) {
+        showToast("이 게임은 하이스코어/NVRAM 저장 데이터가 아직 없습니다.");
+        return;
+      }
+      await source.saveSram(activeCore, sram);
+      showToast(`🏆 하이스코어/NVRAM 저장 완료 (${source.storageLabel})`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? `NVRAM 저장 실패: ${err.message}` : "NVRAM 저장 실패",
+      );
+    }
+  }, [activeCore, showToast, source]);
+
+  const handleCaptureCover = useCallback(async () => {
+    const inst = nostalgistRef.current;
+    if (!inst) return;
+    try {
+      let pngBlob: Blob | null = null;
+      try {
+        pngBlob = await inst.screenshot();
+      } catch {
+        const canvas = inst.getCanvas();
+        pngBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), "image/png"),
+        );
+      }
+      if (!pngBlob) {
+        showToast("화면을 캡처하지 못했습니다.");
+        return;
+      }
+      if (source.canSaveCoverDirectly) {
+        const bytes = new Uint8Array(await pngBlob.arrayBuffer());
+        await source.saveCoverImage(bytes);
+        showToast(`🖼️ 커버 이미지 저장 완료 (${source.storageLabel})`);
+      } else {
+        saveAs(pngBlob, `${game.romShortName}.png`);
+        showToast(`🖼️ ${game.romShortName}.png 다운로드 완료`);
+      }
+      setShowMenu(false);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? `커버 저장 실패: ${err.message}` : "커버 저장 실패",
+      );
+    }
+  }, [game.romShortName, showToast, source]);
+
+  const handleSwitchCore = useCallback(
+    (nextCore: ArcadeCoreId) => {
+      if (nextCore === activeCore) return;
+      setShowMenu(false);
+      setActiveCore(nextCore);
+      onCoreChanged?.(nextCore);
+    },
+    [activeCore, onCoreChanged],
+  );
+
+  // Live-remappable physical-code keyboard router (immune to Korean IME, zero restart on rebind!)
+  useEffect(() => {
+    const releaseAllHeld = () => {
+      const inst = nostalgistRef.current;
+      if (inst) {
+        for (const target of heldButtonsRef.current.values()) {
+          try {
+            inst.pressUp({ button: target.button, player: target.player });
+          } catch {
+            // ignore
+          }
+        }
+      }
+      heldButtonsRef.current.clear();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Interactive key rebinding inside the Controls Modal
+      if (showControlsModal) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (rebindingAction) {
+          if (e.code === "Escape") {
+            setRebindingAction(null);
+            return;
+          }
+          if (e.code === "MetaLeft" || e.code === "MetaRight") return;
+          const nextBindings = { ...keyConfig.bindings, [rebindingAction]: e.code };
+          applyKeyConfig({
+            preset: "custom",
+            bindings: nextBindings,
+            allowArrowFallback: keyConfig.allowArrowFallback,
+          });
+          setRebindingAction(null);
+          return;
+        }
+        if (e.code === "Escape") {
+          setShowControlsModal(false);
+        }
+        return;
+      }
+
+      const inst = nostalgistRef.current;
+      if (!inst) return;
+
+      // Allow browser system shortcuts (Cmd+R, Cmd+W, Ctrl+R, etc.)
+      if (e.metaKey) return;
+
+      if (e.code === "F5") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handleSaveSlot(1);
+        return;
+      }
+      if (e.code === "F8") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handleLoadSlot(1);
+        return;
+      }
+      if (e.code === "KeyP" && !e.ctrlKey && !e.altKey && !codeLookup.has("KeyP")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handleTogglePause();
+        return;
+      }
+
+      const mapped = codeLookup.get(e.code);
+      if (mapped) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat && !heldButtonsRef.current.has(e.code)) {
+          heldButtonsRef.current.set(e.code, mapped);
+          inst.pressDown({ button: mapped.button, player: mapped.player });
+        }
+        return;
+      }
+
+      // Block unmapped keys from accidentally triggering RetroArch's raw default bindings
+      if (!e.ctrlKey && !e.altKey && e.code !== "F11" && e.code !== "F12") {
+        e.stopImmediatePropagation();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (showControlsModal) {
+        e.stopImmediatePropagation();
+        return;
+      }
+      const inst = nostalgistRef.current;
+      if (!inst) return;
+      const held = heldButtonsRef.current.get(e.code) ?? codeLookup.get(e.code);
+      if (held) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        heldButtonsRef.current.delete(e.code);
+        inst.pressUp({ button: held.button, player: held.player });
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", releaseAllHeld);
+    return () => {
+      releaseAllHeld();
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", releaseAllHeld);
+    };
+  }, [
+    applyKeyConfig,
+    codeLookup,
+    handleLoadSlot,
+    handleSaveSlot,
+    handleTogglePause,
+    keyConfig,
+    rebindingAction,
+    showControlsModal,
+  ]);
+
+  const handleTouchDown = useCallback((button: ArcadeButtonId) => {
+    nostalgistRef.current?.pressDown({ button, player: 1 });
+  }, []);
+
+  const handleTouchUp = useCallback((button: ArcadeButtonId) => {
+    nostalgistRef.current?.pressUp({ button, player: 1 });
+  }, []);
+
+  const slotMap = new Map(slots.map((s) => [s.slot, s]));
+
+  return (
+    <div class="game">
+      {/* Navigation Sidebar (Landscape) / Top Bar (Portrait) */}
+      <div class="game__header">
+        <div class="game__header__nav">
+          {/* Menu Toggle */}
+          <button
+            type="button"
+            class={`game__header__item ${showMenu ? "bg-rose-500/30 text-rose-300" : ""}`}
+            title="메뉴 (세이브 슬롯 / 코어 변경 / 커버 저장)"
+            onClick={() => setShowMenu((v) => !v)}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+
+          {/* Insert Coin */}
+          <button
+            type="button"
+            class="game__header__item text-amber-300"
+            title="1P 코인 투입 (단축키: 5 또는 우측 Shift)"
+            onClick={() => handleInsertCoin(1)}
+          >
+            <span class="font-mono font-black text-[11px] leading-none block px-0.5">
+              COIN
+            </span>
+          </button>
+
+          {/* 1P Start */}
+          <button
+            type="button"
+            class="game__header__item text-rose-300"
+            title="1P 시작 (단축키: 1 또는 Enter)"
+            onClick={() => handlePressStart(1)}
+          >
+            <span class="font-mono font-black text-[11px] leading-none block px-0.5">
+              1P
+            </span>
+          </button>
+
+          {/* Quick Save / Load Slot 1 */}
+          <button
+            type="button"
+            class="game__header__item"
+            title="슬롯 1 빠른 저장 (F5)"
+            onClick={() => handleSaveSlot(1)}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="game__header__item"
+            title="슬롯 1 빠른 불러오기 (F8)"
+            onClick={() => handleLoadSlot(1)}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            </svg>
+          </button>
+
+          {/* Pause */}
+          <button
+            type="button"
+            class={`game__header__item ${isPaused ? "text-amber-400" : ""}`}
+            title="일시 정지 / 재개 (P)"
+            onClick={handleTogglePause}
+          >
+            {isPaused ? (
+              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+            ) : (
+              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+              </svg>
+            )}
+          </button>
+
+          {/* Keymap / Controls Settings */}
+          <button
+            type="button"
+            class={`game__header__item ${showControlsModal ? "text-amber-300 bg-amber-500/20" : ""}`}
+            title="조작키 설정 (WASD+JKL / 방향키+ZXC / 직접 지정)"
+            onClick={() => {
+              setShowMenu(false);
+              setShowControlsModal(true);
+            }}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7zm4 3h.01M10 10h.01M14 10h.01M17 10h.01M7 14h10" />
+            </svg>
+          </button>
+
+          {/* Virtual Arcade Pad Toggle */}
+          <button
+            type="button"
+            class={`game__header__item ${showTouchPad ? "text-sky-300 bg-sky-500/20" : ""}`}
+            title="가상 아케이드 스틱 / 버튼 표시 전환"
+            onClick={() => setShowTouchPad((v) => !v)}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z" />
+            </svg>
+          </button>
+
+          {/* Fullscreen */}
+          <button
+            type="button"
+            class="game__header__item"
+            title={isFullscreen ? "전체 화면 종료" : "전체 화면"}
+            onClick={toggleFullscreen}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+            </svg>
+          </button>
+
+          {/* Exit to Launcher */}
+          <button
+            type="button"
+            class="game__header__item text-gray-300 hover:text-rose-400 ml-auto landscape:ml-0 landscape:mt-auto"
+            title="런처로 돌아가기 (NVRAM 자동 저장)"
+            onClick={handleExit}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Slide-out Function Drawer */}
+        {showMenu && (
+          <div class="game__header__fns game__header__fns--toggled w-72 max-h-[85vh] overflow-y-auto">
+            <div class="px-4 py-2.5 border-b border-gray-700/80">
+              <div class="text-xs font-bold text-gray-100 truncate">
+                {game.title}
+              </div>
+              <div class="text-[11px] font-mono text-gray-400 flex items-center justify-between mt-0.5">
+                <span>{game.romName}</span>
+                <span class="px-1.5 py-0.5 rounded bg-gray-900 text-rose-300">
+                  {source.storageLabel}
+                </span>
+              </div>
+            </div>
+
+            {/* Save State Slots */}
+            <div class="px-3 py-2.5 border-b border-gray-700/80">
+              <div class="text-[11px] font-semibold text-gray-400 mb-2">
+                즉시 저장 슬롯 ({ARCADE_CORE_MAP[activeCore].shortLabel})
+              </div>
+              <div class="space-y-1.5">
+                {[1, 2, 3].map((slot) => {
+                  const meta = slotMap.get(slot);
+                  return (
+                    <div
+                      key={slot}
+                      class="flex items-center justify-between gap-2 rounded-lg bg-gray-900/90 border border-gray-700/70 px-2.5 py-1.5"
+                    >
+                      <div class="flex items-center gap-2 min-w-0">
+                        {meta?.thumbnailUrl ? (
+                          <img
+                            src={meta.thumbnailUrl}
+                            alt={`슬롯 ${slot}`}
+                            class="w-9 h-7 rounded object-cover border border-gray-700 shrink-0"
+                          />
+                        ) : (
+                          <div class="w-9 h-7 rounded bg-gray-800 border border-gray-700/70 flex items-center justify-center text-[10px] font-mono text-gray-500 shrink-0">
+                            #{slot}
+                          </div>
+                        )}
+                        <div class="min-w-0">
+                          <div class="text-xs font-medium text-gray-200">
+                            슬롯 {slot}
+                          </div>
+                          <div class="text-[10px] text-gray-500 truncate">
+                            {meta ? formatSlotTime(meta.updatedAt) : "비어 있음"}
+                          </div>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          class="px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 text-[11px] font-semibold"
+                          onClick={() => handleSaveSlot(slot)}
+                        >
+                          저장
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!meta}
+                          class={`px-2 py-1 rounded text-[11px] font-semibold ${
+                            meta
+                              ? "bg-sky-500/20 hover:bg-sky-500/35 text-sky-300"
+                              : "bg-gray-800 text-gray-600 cursor-not-allowed"
+                          }`}
+                          onClick={() => handleLoadSlot(slot)}
+                        >
+                          로드
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Core Switcher */}
+            <div class="px-3 py-2.5 border-b border-gray-700/80">
+              <div class="text-[11px] font-semibold text-gray-400 mb-1.5">
+                에뮬레이터 코어 변경
+              </div>
+              <div class="grid grid-cols-2 gap-1">
+                {ARCADE_CORES.map((core) => (
+                  <button
+                    key={core.id}
+                    type="button"
+                    class={`px-2 py-1.5 rounded text-[11px] font-medium text-left border transition-colors ${
+                      activeCore === core.id
+                        ? "border-rose-500 bg-rose-500/20 text-rose-200"
+                        : "border-gray-700 bg-gray-900/70 text-gray-300 hover:bg-gray-700/70"
+                    }`}
+                    onClick={() => handleSwitchCore(core.id)}
+                  >
+                    {core.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick Actions */}
+            <div class="py-1">
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={() => {
+                  handleInsertCoin(2);
+                  setShowMenu(false);
+                }}
+              >
+                <span>🪙</span>
+                <span>2P 코인 투입 (6)</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={() => {
+                  handlePressStart(2);
+                  setShowMenu(false);
+                }}
+              >
+                <span>🎮</span>
+                <span>2P START (2)</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={handleToggleMute}
+              >
+                <span>{isMuted ? "🔊" : "🔇"}</span>
+                <span>{isMuted ? "음소거 해제" : "음소거"}</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={() => setCrtEnabled((v) => !v)}
+              >
+                <span>📺</span>
+                <span>CRT 스캔라인: {crtEnabled ? "켜짐" : "꺼짐"}</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={() => setFillScreen((v) => !v)}
+              >
+                <span>📐</span>
+                <span>
+                  화면 비율: {fillScreen ? "화면 채우기" : "원본 비율"}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={handleSaveSramManual}
+              >
+                <span>🏆</span>
+                <span>하이스코어 / NVRAM 수동 저장</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={handleCaptureCover}
+              >
+                <span>🖼️</span>
+                <span>현재 화면을 커버 이미지로 저장</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item"
+                onClick={() => {
+                  setShowMenu(false);
+                  setShowControlsModal(true);
+                }}
+              >
+                <span>⌨️</span>
+                <span>조작키 설정 / 프리셋 변경</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item text-amber-300"
+                onClick={handleRestart}
+              >
+                <span>🔄</span>
+                <span>아케이드 머신 리셋</span>
+              </button>
+              <button
+                type="button"
+                class="game__header__fns__item text-rose-300"
+                onClick={handleExit}
+              >
+                <span>🚪</span>
+                <span>런처로 돌아가기</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Main Arcade Screen */}
+      <div
+        class={`game__screen ${fillScreen ? "game__screen--fill" : ""}`}
+        onClick={() => {
+          if (showMenu) setShowMenu(false);
+          nostalgistRef.current?.getCanvas()?.focus();
+        }}
+      >
+        <div ref={canvasHostRef} class="arcade-canvas-host" />
+
+        {/* Subtle CRT Scanlines Overlay */}
+        {crtEnabled && !isLoading && !bootError && (
+          <div class="crt-overlay pointer-events-none" />
+        )}
+
+        {/* Loading Overlay */}
+        {isLoading && (
+          <div class="absolute inset-0 z-20 flex flex-col items-center justify-center bg-gray-950/95 px-6 text-center">
+            <div class="w-11 h-11 rounded-full border-4 border-rose-500/30 border-t-rose-500 animate-spin mb-4" />
+            <div class="text-sm font-bold text-gray-100">{game.title}</div>
+            <div class="text-xs text-gray-400 font-mono mt-1">
+              {loadMessage}
+            </div>
+            <div class="text-[11px] text-gray-500 mt-3">
+              최초 코어 로딩 시 6~10MB WASM 바이너리를 내려받으며, 이후 브라우저에 캐시됩니다.
+            </div>
+          </div>
+        )}
+
+        {/* Boot Error Overlay */}
+        {bootError && (
+          <div class="absolute inset-0 z-20 flex flex-col items-center justify-center bg-gray-950/95 px-6 text-center">
+            <div class="max-w-md w-full rounded-2xl border border-rose-500/40 bg-gray-900 p-6 shadow-2xl">
+              <div class="text-lg font-bold text-rose-400 mb-2">
+                ROM 실행에 실패했습니다
+              </div>
+              <p class="text-xs text-gray-300 leading-relaxed mb-4 break-words">
+                {bootError}
+              </p>
+              <div class="text-[11px] text-gray-400 bg-gray-950 rounded-lg p-3 text-left space-y-1 mb-4">
+                <div>• ROM이 선택한 코어({ARCADE_CORE_MAP[activeCore].shortLabel}) 롬셋과 호환되지 않을 수 있습니다.</div>
+                <div>• 네오지오 게임은 폴더에 <code class="text-amber-300">neogeo.zip</code> BIOS가 함께 있어야 합니다.</div>
+                <div>• 아래 버튼으로 다른 코어(FBNeo ↔ MAME 2003+)로 바로 재시도해 보세요.</div>
+              </div>
+              <div class="flex flex-wrap items-center justify-center gap-2">
+                {ARCADE_CORES.filter((c) => c.id !== activeCore).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    class="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 border border-gray-700 text-xs text-gray-200 font-medium"
+                    onClick={() => handleSwitchCore(c.id)}
+                  >
+                    {c.shortLabel}로 재시도
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  class="px-4 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold"
+                  onClick={handleExit}
+                >
+                  런처로 돌아가기
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Virtual Touch Arcade Controls */}
+        {showTouchPad && !isLoading && !bootError && (
+          <ArcadeTouchControls
+            onButtonDown={handleTouchDown}
+            onButtonUp={handleTouchUp}
+          />
+        )}
+
+        {/* Compact Live Key Hint Bar (Desktop) */}
+        {showKeyHintBar && !showTouchPad && !isLoading && !bootError && (
+          <div class="absolute bottom-2.5 right-3 z-20 hidden sm:flex items-center gap-2 rounded-full bg-gray-950/80 border border-gray-800/90 backdrop-blur px-3 py-1 text-[11px] text-gray-300 shadow-lg">
+            <span>
+              이동{" "}
+              <kbd class="kbd">
+                {keyConfig.preset === "arcade-wasd"
+                  ? "WASD / ↑↓←→"
+                  : `${formatKeyCode(keyConfig.bindings.up)}${formatKeyCode(keyConfig.bindings.left)}${formatKeyCode(keyConfig.bindings.down)}${formatKeyCode(keyConfig.bindings.right)}`}
+              </kbd>
+            </span>
+            <span>
+              공격 <kbd class="kbd">{formatKeyCode(keyConfig.bindings.b)}</kbd>
+            </span>
+            <span>
+              점프 <kbd class="kbd">{formatKeyCode(keyConfig.bindings.a)}</kbd>
+            </span>
+            <span>
+              코인 <kbd class="kbd">{formatKeyCode(keyConfig.bindings.select)}</kbd>
+            </span>
+            <span>
+              시작 <kbd class="kbd">{formatKeyCode(keyConfig.bindings.start)}</kbd>
+            </span>
+            <button
+              type="button"
+              class="ml-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 font-semibold"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowControlsModal(true);
+              }}
+            >
+              키 변경
+            </button>
+            <button
+              type="button"
+              class="text-gray-500 hover:text-gray-300 px-0.5"
+              title="힌트 숨기기"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowKeyHintBar(false);
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Toast */}
+        <div class={`toast ${toastActive ? "toast--active" : ""}`}>{toast}</div>
+      </div>
+
+      {/* Interactive Controls & Key Remapping Modal */}
+      {showControlsModal && (
+        <div
+          class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => {
+            setRebindingAction(null);
+            setShowControlsModal(false);
+          }}
+        >
+          <div
+            class="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-gray-800 bg-gray-900 p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="text-base font-bold text-gray-100">
+                  ⌨️ 아케이드 조작키 설정
+                </h3>
+                <p class="text-[11px] text-gray-400 mt-0.5">
+                  프리셋을 고르거나 각 버튼을 눌러 원하는 키로 즉시 변경할 수 있습니다 (재시작 불필요)
+                </p>
+              </div>
+              <button
+                type="button"
+                class="text-gray-400 hover:text-white text-sm px-2 py-1"
+                onClick={() => {
+                  setRebindingAction(null);
+                  setShowControlsModal(false);
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Key Presets */}
+            <div class="grid grid-cols-1 gap-2">
+              {KEY_PRESETS.map((preset) => {
+                const active = keyConfig.preset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    class={`w-full text-left rounded-xl border px-3.5 py-2.5 transition-all ${
+                      active
+                        ? "border-rose-500 bg-rose-500/15 text-rose-100"
+                        : "border-gray-800 bg-gray-950/80 text-gray-300 hover:border-gray-700 hover:bg-gray-800/60"
+                    }`}
+                    onClick={() => handleSelectKeyPreset(preset.id)}
+                  >
+                    <div class="flex items-center justify-between">
+                      <span class="text-xs font-bold">{preset.name}</span>
+                      {active && (
+                        <span class="px-1.5 py-0.5 rounded bg-rose-500 text-white text-[10px] font-bold">
+                          사용 중
+                        </span>
+                      )}
+                    </div>
+                    <div class="text-[11px] text-gray-400 mt-0.5">
+                      {preset.summary}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Individual Rebindable Keys */}
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-semibold text-gray-300">
+                  개별 키 지정 (항목 클릭 후 원하는 키 입력 · ESC 취소)
+                </span>
+                <label class="flex items-center gap-1.5 text-[11px] text-gray-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={keyConfig.allowArrowFallback}
+                    onChange={(e) =>
+                      applyKeyConfig({
+                        ...keyConfig,
+                        allowArrowFallback: (e.currentTarget as HTMLInputElement)
+                          .checked,
+                      })
+                    }
+                    class="accent-rose-500"
+                  />
+                  방향키 이동 항상 함께 허용
+                </label>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                {ACTION_META.map((action) => {
+                  const isListening = rebindingAction === action.id;
+                  const code = keyConfig.bindings[action.id];
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      class={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs transition-all ${
+                        isListening
+                          ? "border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse"
+                          : "border-gray-800 bg-gray-950/90 text-gray-200 hover:border-gray-700"
+                      }`}
+                      onClick={() =>
+                        setRebindingAction(isListening ? null : action.id)
+                      }
+                    >
+                      <span class="text-left">
+                        <span class="font-medium">{action.label}</span>
+                        {action.hint && (
+                          <span class="text-[10px] text-gray-500 ml-1.5">
+                            {action.hint}
+                          </span>
+                        )}
+                      </span>
+                      <kbd class="kbd">
+                        {isListening ? "키 입력..." : formatKeyCode(code)}
+                      </kbd>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div class="text-[11px] text-gray-400 leading-relaxed pt-1 border-t border-gray-800">
+              • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">P</kbd> 일시정지<br />
+              • USB / 블루투스 게임패드(Xbox, DualSense, 8BitDo 등)를 연결하면 자동으로 인식됩니다.
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
