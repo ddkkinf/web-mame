@@ -4,6 +4,10 @@ import type { Nostalgist } from "nostalgist";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ARCADE_CORES, ARCADE_CORE_MAP, ArcadeCoreId } from "../config/arcade-db";
 import {
+  ArcadeCheatEntry,
+  lookupArcadeCheats,
+} from "../config/arcade-cheats";
+import {
   ACTION_META,
   KEY_PRESETS,
   KeyPresetId,
@@ -84,6 +88,14 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const [connectedGamepadName, setConnectedGamepadName] = useState<
     string | null
   >(null);
+  const gameCheats = useMemo(
+    () => lookupArcadeCheats(game.romShortName),
+    [game.romShortName],
+  );
+  const [showCheatPanel, setShowCheatPanel] = useState<boolean>(
+    () => lookupArcadeCheats(game.romShortName).length > 0,
+  );
+  const [runningCheatId, setRunningCheatId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [slots, setSlots] = useState<SaveStateSlotMeta[]>([]);
   const [toast, setToast] = useState<string>("");
@@ -564,6 +576,26 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     nostalgistRef.current?.pressUp({ button, player: 1 });
   }, []);
 
+  const handleRunCheatMacro = useCallback(
+    async (cheat: ArcadeCheatEntry) => {
+      const inst = nostalgistRef.current;
+      if (!inst || runningCheatId) return;
+      setRunningCheatId(cheat.id);
+      try {
+        for (const btn of cheat.sequence) {
+          inst.pressDown({ button: btn, player: 1 });
+          await new Promise((r) => window.setTimeout(r, 75));
+          inst.pressUp({ button: btn, player: 1 });
+          await new Promise((r) => window.setTimeout(r, 75));
+        }
+        showToast(`✨ ${cheat.name} 커맨드 입력 완료!`);
+      } finally {
+        setRunningCheatId(null);
+      }
+    },
+    [runningCheatId, showToast],
+  );
+
   // Physical Gamepad bridge (Razer Kishi, Backbone, GameSir, Xbox, DualSense, 8BitDo)
   useEffect(() => {
     if (typeof window === "undefined" || !navigator.getGamepads) return;
@@ -820,6 +852,18 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               <path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7zm4 3h.01M10 10h.01M14 10h.01M17 10h.01M7 14h10" />
             </svg>
           </button>
+
+          {/* Cheat Sheet Toggle (shown for games with built-in secret commands) */}
+          {gameCheats.length > 0 && (
+            <button
+              type="button"
+              class={`game__header__item ${showCheatPanel ? "text-amber-300 bg-amber-500/20" : "text-amber-300/80"}`}
+              title="치트키 / 비밀 커맨드 보기"
+              onClick={() => setShowCheatPanel((v) => !v)}
+            >
+              <span class="text-sm leading-none">✨</span>
+            </button>
+          )}
 
           {/* Virtual Arcade Pad Toggle */}
           <button
@@ -1121,6 +1165,74 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
             </div>
           </div>
         )}
+
+        {/* Built-in Cheat / Secret Command Overlay (e.g., Bubble Bobble) */}
+        {showCheatPanel &&
+          gameCheats.length > 0 &&
+          !isLoading &&
+          !bootError && (
+            <div class="absolute top-3 right-3 z-30 w-[min(340px,calc(100%-1.5rem))] rounded-2xl border border-amber-500/40 bg-gray-950/92 backdrop-blur-md p-3.5 shadow-2xl text-gray-100">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-sm">✨</span>
+                  <span class="text-xs font-extrabold text-amber-300">
+                    {game.title} 비밀 치트키
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="text-xs text-gray-400 hover:text-white px-1.5 py-0.5 rounded hover:bg-gray-800"
+                  onClick={() => setShowCheatPanel(false)}
+                >
+                  ✕
+                </button>
+              </div>
+              <p class="text-[11px] text-gray-400 mb-2.5">
+                타이틀 화면(코인 넣기 전)에서 직접 입력하거나{" "}
+                <strong class="text-amber-200">자동 입력</strong>을 누르세요.
+              </p>
+              <div class="space-y-2 max-h-[55vh] overflow-y-auto pr-0.5">
+                {gameCheats.map((cheat) => (
+                  <div
+                    key={cheat.id}
+                    class="rounded-xl border border-gray-800 bg-gray-900/90 p-2.5 space-y-1.5"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold shrink-0">
+                          {cheat.badge}
+                        </span>
+                        <span class="text-xs font-bold text-gray-100 truncate">
+                          {cheat.name}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(runningCheatId)}
+                        class="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 text-[10px] font-extrabold shrink-0"
+                        onClick={() => handleRunCheatMacro(cheat)}
+                      >
+                        {runningCheatId === cheat.id ? "입력 중..." : "⚡ 자동 입력"}
+                      </button>
+                    </div>
+                    <div class="text-[11px] text-gray-400 leading-snug">
+                      {cheat.effect}
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1 pt-0.5">
+                      {cheat.stepsLabel.map((step, idx) => (
+                        <span
+                          key={idx}
+                          class="px-1.5 py-0.5 rounded bg-gray-950 border border-gray-700 font-mono text-[10px] text-amber-200"
+                        >
+                          {step}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
         {/* Virtual Touch Arcade Controls */}
         {showTouchPad && !isLoading && !bootError && (
