@@ -25,6 +25,12 @@ export const ARCADE_RETROARCH_CONFIG: Record<string, string | number | boolean> 
     aspect_ratio_index: 22, // Core provided aspect ratio (handles vertical shmups automatically!)
     video_scale_integer: false,
 
+    // Hardware gamepads (Razer Kishi, Backbone, Xbox, DualSense, 8BitDo, etc.)
+    // are handled deterministically in Game.tsx via the Web Gamepad API so mobile
+    // browsers never double-trigger or miss Select/Start/Stick inputs.
+    input_autodetect_enable: false,
+    input_joypad_driver: "null",
+
     // Player 1 internal RetroPad targets
     input_player1_up: "up",
     input_player1_down: "down",

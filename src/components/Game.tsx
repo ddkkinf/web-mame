@@ -81,6 +81,9 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
     detectTouchPrimaryDevice(),
   );
+  const [connectedGamepadName, setConnectedGamepadName] = useState<
+    string | null
+  >(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [slots, setSlots] = useState<SaveStateSlotMeta[]>([]);
   const [toast, setToast] = useState<string>("");
@@ -560,6 +563,164 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const handleTouchUp = useCallback((button: ArcadeButtonId) => {
     nostalgistRef.current?.pressUp({ button, player: 1 });
   }, []);
+
+  // Physical Gamepad bridge (Razer Kishi, Backbone, GameSir, Xbox, DualSense, 8BitDo)
+  useEffect(() => {
+    if (typeof window === "undefined" || !navigator.getGamepads) return;
+
+    const STICK_DEADZONE = 0.35;
+    const prevPressed = new Set<ArcadeButtonId>();
+    let rafId = 0;
+    let lastConnectedId: string | null = null;
+
+    const releaseAllGamepadButtons = () => {
+      const inst = nostalgistRef.current;
+      for (const btn of prevPressed) {
+        inst?.pressUp({ button: btn, player: 1 });
+      }
+      prevPressed.clear();
+    };
+
+    const getPrimaryGamepad = (): Gamepad | null => {
+      try {
+        const pads = navigator.getGamepads();
+        if (!pads) return null;
+        for (let i = 0; i < pads.length; i++) {
+          const gp = pads[i];
+          if (gp && gp.connected) return gp;
+        }
+      } catch {
+        // Ignore SecurityError / unsupported contexts
+      }
+      return null;
+    };
+
+    const isBtnPressed = (gp: Gamepad, idx: number): boolean => {
+      const b = gp.buttons[idx];
+      if (!b) return false;
+      return b.pressed || b.value > 0.5;
+    };
+
+    const syncConnectionState = (gp: Gamepad | null, notify: boolean) => {
+      const nextId = gp ? gp.id || "Gamepad" : null;
+      if (nextId === lastConnectedId) return;
+      lastConnectedId = nextId;
+      setConnectedGamepadName(nextId);
+
+      if (nextId) {
+        // Auto-hide virtual touch pad when a physical controller (e.g. Razer Kishi) is active
+        setShowTouchPad(false);
+        if (notify) {
+          showToast("🎮 물리 게임패드 연결됨 (가상 패드 자동 숨김)");
+        }
+      } else {
+        releaseAllGamepadButtons();
+        if (detectTouchPrimaryDevice()) {
+          setShowTouchPad(true);
+        }
+        if (notify) {
+          showToast("게임패드 연결 해제됨");
+        }
+      }
+    };
+
+    const onGamepadConnected = (e: GamepadEvent) => {
+      syncConnectionState(e.gamepad, true);
+    };
+
+    const onGamepadDisconnected = () => {
+      syncConnectionState(getPrimaryGamepad(), true);
+    };
+
+    // Detect already-plugged USB-C / Lightning controllers (e.g. Razer Kishi) immediately
+    const initialPad = getPrimaryGamepad();
+    if (initialPad) {
+      syncConnectionState(initialPad, true);
+    }
+
+    const poll = () => {
+      const gp = getPrimaryGamepad();
+      if (gp && !lastConnectedId) {
+        syncConnectionState(gp, true);
+      } else if (!gp && lastConnectedId) {
+        syncConnectionState(null, true);
+      }
+
+      const inst = nostalgistRef.current;
+      if (!gp || !inst || isLoading || bootError || showControlsModal) {
+        if (prevPressed.size > 0) {
+          releaseAllGamepadButtons();
+        }
+        rafId = window.requestAnimationFrame(poll);
+        return;
+      }
+
+      const nextPressed = new Set<ArcadeButtonId>();
+
+      // Left analog stick
+      const axX = gp.axes[0] ?? 0;
+      const axY = gp.axes[1] ?? 0;
+      if (axX < -STICK_DEADZONE) nextPressed.add("left");
+      if (axX > STICK_DEADZONE) nextPressed.add("right");
+      if (axY < -STICK_DEADZONE) nextPressed.add("up");
+      if (axY > STICK_DEADZONE) nextPressed.add("down");
+
+      // Standard D-Pad buttons (12: Up, 13: Down, 14: Left, 15: Right)
+      if (isBtnPressed(gp, 12)) nextPressed.add("up");
+      if (isBtnPressed(gp, 13)) nextPressed.add("down");
+      if (isBtnPressed(gp, 14)) nextPressed.add("left");
+      if (isBtnPressed(gp, 15)) nextPressed.add("right");
+
+      // Non-standard Android HID D-Pad hat fallback (axes 6/7)
+      if (gp.mapping !== "standard" && gp.axes.length >= 8) {
+        const hatX = gp.axes[6] ?? 0;
+        const hatY = gp.axes[7] ?? 0;
+        if (hatX < -0.5) nextPressed.add("left");
+        if (hatX > 0.5) nextPressed.add("right");
+        if (hatY < -0.5) nextPressed.add("up");
+        if (hatY > 0.5) nextPressed.add("down");
+      }
+
+      // Action buttons (Xbox / Razer Kishi / Backbone / PlayStation standard layout)
+      // A (bottom) -> Btn 1 (b), B (right) -> Btn 2 (a), X (left) -> Btn 3 (y), Y (top) -> Btn 4 (x)
+      // LB/LT -> Btn 5 (l), RB/RT -> Btn 6 (r), View/Select -> Coin (select), Menu/Start -> 1P (start)
+      if (isBtnPressed(gp, 0)) nextPressed.add("b");
+      if (isBtnPressed(gp, 1)) nextPressed.add("a");
+      if (isBtnPressed(gp, 2)) nextPressed.add("y");
+      if (isBtnPressed(gp, 3)) nextPressed.add("x");
+      if (isBtnPressed(gp, 4) || isBtnPressed(gp, 6)) nextPressed.add("l");
+      if (isBtnPressed(gp, 5) || isBtnPressed(gp, 7)) nextPressed.add("r");
+      if (isBtnPressed(gp, 8)) nextPressed.add("select");
+      if (isBtnPressed(gp, 9)) nextPressed.add("start");
+
+      // Emit only edge transitions
+      for (const btn of prevPressed) {
+        if (!nextPressed.has(btn)) {
+          inst.pressUp({ button: btn, player: 1 });
+          prevPressed.delete(btn);
+        }
+      }
+      for (const btn of nextPressed) {
+        if (!prevPressed.has(btn)) {
+          inst.pressDown({ button: btn, player: 1 });
+          prevPressed.add(btn);
+        }
+      }
+
+      rafId = window.requestAnimationFrame(poll);
+    };
+
+    window.addEventListener("gamepadconnected", onGamepadConnected);
+    window.addEventListener("gamepaddisconnected", onGamepadDisconnected);
+    rafId = window.requestAnimationFrame(poll);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("gamepadconnected", onGamepadConnected);
+      window.removeEventListener("gamepaddisconnected", onGamepadDisconnected);
+      releaseAllGamepadButtons();
+    };
+  }, [bootError, isLoading, showControlsModal, showToast]);
 
   const slotMap = new Map(slots.map((s) => [s.slot, s]));
 
@@ -1141,9 +1302,29 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               </div>
             </div>
 
-            <div class="text-[11px] text-gray-400 leading-relaxed pt-1 border-t border-gray-800">
-              • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">P</kbd> 일시정지<br />
-              • USB / 블루투스 게임패드(Xbox, DualSense, 8BitDo 등)를 연결하면 자동으로 인식됩니다.
+            <div class="text-[11px] text-gray-400 leading-relaxed pt-2 border-t border-gray-800 space-y-1.5">
+              <div>
+                • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">P</kbd> 일시정지
+              </div>
+              <div class="rounded-lg bg-gray-950/90 border border-gray-800 px-3 py-2 text-gray-300">
+                <div class="flex items-center justify-between gap-2 mb-1">
+                  <span class="font-bold text-emerald-300">
+                    🎮 물리 게임패드 (Razer Kishi · Backbone · Xbox · PS)
+                  </span>
+                  {connectedGamepadName ? (
+                    <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono truncate max-w-[180px]">
+                      연결됨
+                    </span>
+                  ) : (
+                    <span class="text-[10px] text-gray-500">
+                      아무 버튼이나 누르면 자동 인식
+                    </span>
+                  )}
+                </div>
+                <div class="text-[11px] text-gray-400">
+                  이동: 십자키 / 좌측 스틱 · 버튼 1~4: <kbd class="kbd">A</kbd> <kbd class="kbd">B</kbd> <kbd class="kbd">X</kbd> <kbd class="kbd">Y</kbd> · 버튼 5~6: <kbd class="kbd">L1/L2</kbd> <kbd class="kbd">R1/R2</kbd> · 코인: <kbd class="kbd">Select/View</kbd> · 시작: <kbd class="kbd">Start/Menu</kbd>
+                </div>
+              </div>
             </div>
           </div>
         </div>
