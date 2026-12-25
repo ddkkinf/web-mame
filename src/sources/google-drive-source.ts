@@ -18,6 +18,7 @@ import {
   findOrCreateDriveFolder,
   listAllAccessibleDriveFiles,
   listDriveChildren,
+  trashDriveFile,
   updateDriveFileBytes,
   uploadNewDriveFile,
 } from "./google-drive/api";
@@ -60,6 +61,7 @@ export interface CachedGoogleDriveSession {
   games: ArcadeGameConfig[];
   biosFiles: BiosFileInfo[];
   scannedAt?: number;
+  deduplicatedCount?: number;
 }
 
 export interface DriveUploadProgress {
@@ -90,6 +92,7 @@ interface DriveBiosRef {
 }
 
 let cachedDriveSession: CachedGoogleDriveSession | null = null;
+let activeUploadRunning = false;
 const driveRomRefMap = new Map<string, DriveRomRef>();
 const driveBiosFileMap = new Map<string, DriveBiosRef>();
 
@@ -280,20 +283,149 @@ export async function disconnectGoogleDriveAccount(): Promise<void> {
   await signOutGoogle();
 }
 
+function pickPrimaryRootFolder(
+  allFiles: DriveFileMeta[],
+): DriveFileMeta | null {
+  const candidates = allFiles.filter(
+    (f) =>
+      f.mimeType === DRIVE_FOLDER_MIME &&
+      f.name === GOOGLE_DRIVE_ROOT_FOLDER_NAME &&
+      (!f.parents || f.parents.length > 0),
+  );
+  if (candidates.length <= 1) return candidates[0] ?? null;
+
+  // Pick the Web-MAME folder with the most direct children (tie-break: oldest)
+  const childCounts = new Map<string, number>();
+  for (const f of allFiles) {
+    for (const pid of f.parents || []) {
+      childCounts.set(pid, (childCounts.get(pid) || 0) + 1);
+    }
+  }
+  candidates.sort((a, b) => {
+    const diff = (childCounts.get(b.id) || 0) - (childCounts.get(a.id) || 0);
+    if (diff !== 0) return diff;
+    const aMs = a.modifiedTime ? Date.parse(a.modifiedTime) : 0;
+    const bMs = b.modifiedTime ? Date.parse(b.modifiedTime) : 0;
+    return aMs - bMs;
+  });
+  return candidates[0];
+}
+
+/**
+ * Finds and moves duplicate files (same folder + same lowercase filename) inside
+ * `Google Drive/Web-MAME/` to Trash, keeping the newest copy of each file.
+ */
+export async function deduplicateGoogleDriveFiles(
+  existingAllFiles?: DriveFileMeta[],
+): Promise<{ trashedCount: number; trashedNames: string[] }> {
+  const allFiles = existingAllFiles ?? (await listAllAccessibleDriveFiles());
+  const rootFolder = pickPrimaryRootFolder(allFiles);
+  if (!rootFolder) {
+    return { trashedCount: 0, trashedNames: [] };
+  }
+
+  const childrenByParentId = new Map<string, DriveFileMeta[]>();
+  for (const f of allFiles) {
+    for (const pid of f.parents || []) {
+      let arr = childrenByParentId.get(pid);
+      if (!arr) {
+        arr = [];
+        childrenByParentId.set(pid, arr);
+      }
+      arr.push(f);
+    }
+  }
+
+  const toTrash: DriveFileMeta[] = [];
+
+  // Trash empty duplicate Web-MAME root folders if concurrent runs created them
+  const duplicateRoots = allFiles.filter(
+    (f) =>
+      f.id !== rootFolder.id &&
+      f.mimeType === DRIVE_FOLDER_MIME &&
+      f.name === GOOGLE_DRIVE_ROOT_FOLDER_NAME &&
+      (childrenByParentId.get(f.id)?.length ?? 0) === 0,
+  );
+  toTrash.push(...duplicateRoots);
+
+  const visitedFolders = new Set<string>();
+  const walkFolder = (folderId: string) => {
+    if (visitedFolders.has(folderId)) return;
+    visitedFolders.add(folderId);
+
+    const children = childrenByParentId.get(folderId) || [];
+    const filesByLowerName = new Map<string, DriveFileMeta[]>();
+
+    for (const child of children) {
+      if (child.mimeType === DRIVE_FOLDER_MIME) {
+        walkFolder(child.id);
+      } else {
+        const key = child.name.toLowerCase();
+        let group = filesByLowerName.get(key);
+        if (!group) {
+          group = [];
+          filesByLowerName.set(key, group);
+        }
+        group.push(child);
+      }
+    }
+
+    for (const group of filesByLowerName.values()) {
+      if (group.length <= 1) continue;
+      // Keep the newest copy (tie-break: largest size)
+      group.sort((a, b) => {
+        const bMs = b.modifiedTime ? Date.parse(b.modifiedTime) : 0;
+        const aMs = a.modifiedTime ? Date.parse(a.modifiedTime) : 0;
+        if (bMs !== aMs) return bMs - aMs;
+        return (Number(b.size) || 0) - (Number(a.size) || 0);
+      });
+      for (let i = 1; i < group.length; i++) {
+        toTrash.push(group[i]);
+      }
+    }
+  };
+
+  walkFolder(rootFolder.id);
+
+  if (toTrash.length === 0) {
+    return { trashedCount: 0, trashedNames: [] };
+  }
+
+  const trashedIds = new Set<string>();
+  const trashedNames: string[] = [];
+
+  await runWithConcurrency(toTrash, 4, async (dup) => {
+    try {
+      await trashDriveFile(dup.id);
+      trashedIds.add(dup.id);
+      trashedNames.push(dup.name);
+    } catch {
+      // Ignore individual trash errors
+    }
+  });
+
+  if (existingAllFiles && trashedIds.size > 0) {
+    for (let i = existingAllFiles.length - 1; i >= 0; i--) {
+      if (trashedIds.has(existingAllFiles[i].id)) {
+        existingAllFiles.splice(i, 1);
+      }
+    }
+  }
+
+  return { trashedCount: trashedIds.size, trashedNames };
+}
+
 export async function scanGoogleDriveGames(): Promise<CachedGoogleDriveSession> {
   const allFiles = await listAllAccessibleDriveFiles();
 
-  let rootFolder =
-    allFiles.find(
-      (f) =>
-        f.mimeType === DRIVE_FOLDER_MIME &&
-        f.name === GOOGLE_DRIVE_ROOT_FOLDER_NAME &&
-        (!f.parents || f.parents.length > 0),
-    ) ?? null;
+  let rootFolder = pickPrimaryRootFolder(allFiles);
 
   if (!rootFolder) {
     rootFolder = await createDriveFolder(GOOGLE_DRIVE_ROOT_FOLDER_NAME, "root");
   }
+
+  // Automatically move any duplicate files in Web-MAME/ to Trash
+  const dedup = await deduplicateGoogleDriveFiles(allFiles);
 
   const childrenByParentId = new Map<string, DriveFileMeta[]>();
   for (const file of allFiles) {
@@ -613,6 +745,7 @@ export async function scanGoogleDriveGames(): Promise<CachedGoogleDriveSession> 
     games,
     biosFiles,
     scannedAt: Date.now(),
+    deduplicatedCount: dedup.trashedCount,
   };
 
   cachedDriveSession = session;
@@ -728,136 +861,171 @@ export async function uploadEntriesToGoogleDrive(
   entries: LocalFileToUpload[],
   onProgress?: (progress: DriveUploadProgress) => void,
 ): Promise<{ uploaded: number; skipped: number; total: number }> {
-  if (entries.length === 0) {
-    throw new Error("업로드할 파일이 선택한 폴더 안에 없습니다.");
-  }
-
-  const allFiles = await listAllAccessibleDriveFiles();
-  let rootFolder =
-    allFiles.find(
-      (f) =>
-        f.mimeType === DRIVE_FOLDER_MIME &&
-        f.name === GOOGLE_DRIVE_ROOT_FOLDER_NAME &&
-        (!f.parents || f.parents.length > 0),
-    ) ?? null;
-
-  if (!rootFolder) {
-    rootFolder = await createDriveFolder(GOOGLE_DRIVE_ROOT_FOLDER_NAME, "root");
-    allFiles.push(rootFolder);
-  }
-
-  let targetFolder: DriveFileMeta = rootFolder;
-  if (isSingleGameSubfolderSelection(pickedFolderName, entries)) {
-    const existingSub =
-      allFiles.find(
-        (f) =>
-          f.mimeType === DRIVE_FOLDER_MIME &&
-          f.parents?.includes(rootFolder!.id) &&
-          f.name.toLowerCase() === pickedFolderName.toLowerCase(),
-      ) ?? null;
-    if (existingSub) {
-      targetFolder = existingSub;
-    } else {
-      targetFolder = await findOrCreateDriveFolder(
-        pickedFolderName,
-        rootFolder.id,
-      );
-      allFiles.push(targetFolder);
-    }
-  }
-
-  const { filesByLowerRelPath, folderCacheExact } = buildRemoteTreeFromBulkList(
-    targetFolder.id,
-    allFiles,
-  );
-
-  // Pre-create all unique directory paths sequentially (shallowest first)
-  // so parallel file uploads never create duplicate folders in Google Drive.
-  const uniqueDirPaths = new Set<string>();
-  for (const entry of entries) {
-    const parts = entry.relPath.split("/").filter(Boolean);
-    parts.pop();
-    if (parts.length > 0) {
-      uniqueDirPaths.add(parts.join("/"));
-    }
-  }
-  const sortedDirPaths = Array.from(uniqueDirPaths).sort(
-    (a, b) => a.split("/").length - b.split("/").length,
-  );
-  for (const dirPath of sortedDirPaths) {
-    await ensureDriveFolderPath(
-      targetFolder.id,
-      dirPath.split("/"),
-      folderCacheExact,
+  if (activeUploadRunning) {
+    throw new Error(
+      "이미 Google Drive 동기화가 진행 중입니다. 완료될 때까지 잠시 기다려 주세요.",
     );
   }
 
-  let uploaded = 0;
-  let skipped = 0;
-  const total = entries.length;
+  // Deduplicate incoming entries by case-insensitive relative path
+  const uniqueByPath = new Map<string, LocalFileToUpload>();
+  for (const entry of entries) {
+    uniqueByPath.set(entry.relPath.toLowerCase(), entry);
+  }
+  const uniqueEntries = Array.from(uniqueByPath.values());
 
-  await runWithConcurrency(entries, 4, async (entry) => {
-    const existing = filesByLowerRelPath.get(entry.relPath.toLowerCase());
-    const bytes = await entry.readBytes();
+  if (uniqueEntries.length === 0) {
+    throw new Error("업로드할 파일이 선택한 폴더 안에 없습니다.");
+  }
 
-    if (
-      existing &&
-      Number(existing.size) === bytes.byteLength &&
-      existing.md5Checksum &&
-      md5Hex(bytes) === existing.md5Checksum.toLowerCase()
-    ) {
-      skipped += 1;
-      onProgress?.({
-        uploaded,
-        skipped,
-        total,
-        currentFile: `${entry.relPath} (변경 없음)`,
-      });
-      return;
-    }
-
-    // Protect newer cloud saves if uploading a whole folder whose local `.saves/` is older than Drive
-    const isSaveFile = entry.relPath.toLowerCase().startsWith(".saves/");
-    if (
-      isSaveFile &&
-      existing?.modifiedTime &&
-      entry.lastModified &&
-      Date.parse(existing.modifiedTime) > entry.lastModified + 5_000
-    ) {
-      skipped += 1;
-      onProgress?.({
-        uploaded,
-        skipped,
-        total,
-        currentFile: `${entry.relPath} (Drive 최신 세이브 유지)`,
-      });
-      return;
-    }
-
-    const mime = guessMimeType(entry.relPath);
-    if (existing) {
-      await updateDriveFileBytes(existing.id, bytes, mime);
-    } else {
-      const parts = entry.relPath.split("/").filter(Boolean);
-      const fileName = parts.pop()!;
-      const parentId =
-        parts.length > 0
-          ? await ensureDriveFolderPath(targetFolder.id, parts, folderCacheExact)
-          : targetFolder.id;
-      await uploadNewDriveFile(parentId, fileName, bytes, mime);
-    }
-
-    uploaded += 1;
+  activeUploadRunning = true;
+  try {
     onProgress?.({
-      uploaded,
-      skipped,
-      total,
-      currentFile: existing ? `${entry.relPath} (갱신됨)` : entry.relPath,
+      uploaded: 0,
+      skipped: 0,
+      total: uniqueEntries.length,
+      currentFile: "Google Drive 기존 파일 비교 중...",
     });
-  });
 
-  onProgress?.({ uploaded, skipped, total, currentFile: "" });
-  return { uploaded, skipped, total };
+    const allFiles = await listAllAccessibleDriveFiles();
+    let rootFolder = pickPrimaryRootFolder(allFiles);
+
+    if (!rootFolder) {
+      rootFolder = await createDriveFolder(
+        GOOGLE_DRIVE_ROOT_FOLDER_NAME,
+        "root",
+      );
+      allFiles.push(rootFolder);
+    }
+
+    // Clean any pre-existing duplicates before comparing & uploading
+    await deduplicateGoogleDriveFiles(allFiles);
+
+    let targetFolder: DriveFileMeta = rootFolder;
+    if (isSingleGameSubfolderSelection(pickedFolderName, uniqueEntries)) {
+      const existingSub =
+        allFiles.find(
+          (f) =>
+            f.mimeType === DRIVE_FOLDER_MIME &&
+            f.parents?.includes(rootFolder!.id) &&
+            f.name.toLowerCase() === pickedFolderName.toLowerCase(),
+        ) ?? null;
+      if (existingSub) {
+        targetFolder = existingSub;
+      } else {
+        targetFolder = await findOrCreateDriveFolder(
+          pickedFolderName,
+          rootFolder.id,
+        );
+        allFiles.push(targetFolder);
+      }
+    }
+
+    const { filesByLowerRelPath, folderCacheExact } =
+      buildRemoteTreeFromBulkList(targetFolder.id, allFiles);
+
+    // Pre-create all unique directory paths sequentially (shallowest first)
+    // so parallel file uploads never create duplicate folders in Google Drive.
+    const uniqueDirPaths = new Set<string>();
+    for (const entry of uniqueEntries) {
+      const parts = entry.relPath.split("/").filter(Boolean);
+      parts.pop();
+      if (parts.length > 0) {
+        uniqueDirPaths.add(parts.join("/"));
+      }
+    }
+    const sortedDirPaths = Array.from(uniqueDirPaths).sort(
+      (a, b) => a.split("/").length - b.split("/").length,
+    );
+    for (const dirPath of sortedDirPaths) {
+      await ensureDriveFolderPath(
+        targetFolder.id,
+        dirPath.split("/"),
+        folderCacheExact,
+      );
+    }
+
+    let uploaded = 0;
+    let skipped = 0;
+    const total = uniqueEntries.length;
+
+    await runWithConcurrency(uniqueEntries, 4, async (entry) => {
+      const lowerKey = entry.relPath.toLowerCase();
+      const existing = filesByLowerRelPath.get(lowerKey);
+      const bytes = await entry.readBytes();
+
+      if (
+        existing &&
+        Number(existing.size) === bytes.byteLength &&
+        (!existing.md5Checksum ||
+          md5Hex(bytes) === existing.md5Checksum.toLowerCase())
+      ) {
+        skipped += 1;
+        onProgress?.({
+          uploaded,
+          skipped,
+          total,
+          currentFile: `${entry.relPath} (동일 파일 건너뜀)`,
+        });
+        return;
+      }
+
+      // Protect newer cloud saves if uploading a whole folder whose local `.saves/` is older than Drive
+      const isSaveFile = lowerKey.startsWith(".saves/");
+      if (
+        isSaveFile &&
+        existing?.modifiedTime &&
+        entry.lastModified &&
+        Date.parse(existing.modifiedTime) > entry.lastModified + 5_000
+      ) {
+        skipped += 1;
+        onProgress?.({
+          uploaded,
+          skipped,
+          total,
+          currentFile: `${entry.relPath} (Drive 최신 세이브 유지)`,
+        });
+        return;
+      }
+
+      const mime = guessMimeType(entry.relPath);
+      if (existing) {
+        const updated = await updateDriveFileBytes(existing.id, bytes, mime);
+        filesByLowerRelPath.set(lowerKey, updated);
+      } else {
+        const parts = entry.relPath.split("/").filter(Boolean);
+        const fileName = parts.pop()!;
+        const parentId =
+          parts.length > 0
+            ? await ensureDriveFolderPath(
+                targetFolder.id,
+                parts,
+                folderCacheExact,
+              )
+            : targetFolder.id;
+        const created = await uploadNewDriveFile(
+          parentId,
+          fileName,
+          bytes,
+          mime,
+        );
+        filesByLowerRelPath.set(lowerKey, created);
+      }
+
+      uploaded += 1;
+      onProgress?.({
+        uploaded,
+        skipped,
+        total,
+        currentFile: existing ? `${entry.relPath} (갱신됨)` : entry.relPath,
+      });
+    });
+
+    onProgress?.({ uploaded, skipped, total, currentFile: "" });
+    return { uploaded, skipped, total };
+  } finally {
+    activeUploadRunning = false;
+  }
 }
 
 /**

@@ -291,3 +291,19 @@ export async function updateDriveFileBytes(
   }
   return (await res.json()) as DriveFileMeta;
 }
+
+export async function trashDriveFile(fileId: string): Promise<void> {
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({ trashed: true }),
+    },
+  );
+  if (!res.ok && res.status !== 404) {
+    throw new Error(
+      await parseErrorMessage(res, "Google Drive 파일 삭제(휴지통 이동) 실패"),
+    );
+  }
+}

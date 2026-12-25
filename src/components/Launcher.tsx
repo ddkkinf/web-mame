@@ -21,6 +21,7 @@ import {
   clearPersistedRootDirHandle,
   connectGoogleDriveAccount,
   createCustomZipLaunchSession,
+  deduplicateGoogleDriveFiles,
   disconnectGoogleDriveAccount,
   ensureMirrorHandleReadable,
   ensureMirrorHandleWritable,
@@ -174,6 +175,8 @@ export function Launcher({ onSelectGame }: LauncherProps) {
   );
   const [driveUploadProgress, setDriveUploadProgress] =
     useState<DriveUploadProgress | null>(null);
+  const [isDriveUploading, setIsDriveUploading] = useState<boolean>(false);
+  const isDriveUploadingRef = useRef<boolean>(false);
 
   // Modals & Drag-and-Drop
   const [showCustomModal, setShowCustomModal] = useState(false);
@@ -246,6 +249,11 @@ export function Launcher({ onSelectGame }: LauncherProps) {
       setDisplayDir(scanned.displayDir);
       setGoogleUser(scanned.user);
       setIsDriveConnected(true);
+      if (scanned.deduplicatedCount && scanned.deduplicatedCount > 0) {
+        setStatusMessage(
+          `Google Drive 중복 파일 ${scanned.deduplicatedCount}개를 휴지통으로 자동 정리했습니다.`,
+        );
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       setLoadError(
@@ -522,7 +530,9 @@ export function Launcher({ onSelectGame }: LauncherProps) {
     const input = e.currentTarget as HTMLInputElement;
     const files = input.files ? Array.from(input.files) : [];
     input.value = "";
-    if (files.length === 0) return;
+    if (files.length === 0 || isDriveUploadingRef.current) return;
+    isDriveUploadingRef.current = true;
+    setIsDriveUploading(true);
     setLoadError(null);
     setStatusMessage(null);
     try {
@@ -543,10 +553,16 @@ export function Launcher({ onSelectGame }: LauncherProps) {
       setLoadError(
         err instanceof Error ? err.message : "Google Drive 업로드 실패",
       );
+    } finally {
+      isDriveUploadingRef.current = false;
+      setIsDriveUploading(false);
     }
   };
 
   const handleDriveUploadLocalServer = async () => {
+    if (isDriveUploadingRef.current) return;
+    isDriveUploadingRef.current = true;
+    setIsDriveUploading(true);
     setLoadError(null);
     setStatusMessage(null);
     try {
@@ -569,10 +585,16 @@ export function Launcher({ onSelectGame }: LauncherProps) {
           ? err.message
           : "로컬 서버 → Google Drive 동기화 실패",
       );
+    } finally {
+      isDriveUploadingRef.current = false;
+      setIsDriveUploading(false);
     }
   };
 
   const handleDriveUploadFolder = async () => {
+    if (isDriveUploadingRef.current) return;
+    isDriveUploadingRef.current = true;
+    setIsDriveUploading(true);
     setLoadError(null);
     setStatusMessage(null);
     try {
@@ -618,13 +640,18 @@ export function Launcher({ onSelectGame }: LauncherProps) {
           ? err.message
           : "로컬 폴더 → Google Drive 업로드 실패",
       );
+    } finally {
+      isDriveUploadingRef.current = false;
+      setIsDriveUploading(false);
     }
   };
 
   const handleDriveFolderInputFallback = async (e: Event) => {
     const input = e.currentTarget as HTMLInputElement;
     const files = input.files;
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || isDriveUploadingRef.current) return;
+    isDriveUploadingRef.current = true;
+    setIsDriveUploading(true);
     setLoadError(null);
     setStatusMessage(null);
     try {
@@ -649,11 +676,16 @@ export function Launcher({ onSelectGame }: LauncherProps) {
       );
     } finally {
       input.value = "";
+      isDriveUploadingRef.current = false;
+      setIsDriveUploading(false);
     }
   };
 
   const handlePushCurrentLocalToDrive = async () => {
+    if (isDriveUploadingRef.current) return;
     if (activeRootHandle) {
+      isDriveUploadingRef.current = true;
+      setIsDriveUploading(true);
       setLoadError(null);
       setStatusMessage(null);
       try {
@@ -690,6 +722,9 @@ export function Launcher({ onSelectGame }: LauncherProps) {
             ? err.message
             : "로컬 폴더 → Google Drive 동기화 실패",
         );
+      } finally {
+        isDriveUploadingRef.current = false;
+        setIsDriveUploading(false);
       }
       return;
     }
@@ -700,6 +735,32 @@ export function Launcher({ onSelectGame }: LauncherProps) {
     }
 
     await handleDriveUploadFolder();
+  };
+
+  const handleDeduplicateDrive = async () => {
+    if (isDriveUploadingRef.current) return;
+    isDriveUploadingRef.current = true;
+    setIsDriveUploading(true);
+    setLoadError(null);
+    setStatusMessage(null);
+    try {
+      const ready = await ensureGoogleDriveReady();
+      if (!ready) return;
+      const res = await deduplicateGoogleDriveFiles();
+      await loadGoogleDriveGames();
+      setStatusMessage(
+        res.trashedCount > 0
+          ? `Google Drive 중복 파일 ${res.trashedCount}개를 휴지통으로 정리했습니다.`
+          : "Google Drive에 중복 파일이 없습니다.",
+      );
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Google Drive 중복 정리 실패",
+      );
+    } finally {
+      isDriveUploadingRef.current = false;
+      setIsDriveUploading(false);
+    }
   };
 
   const handleConnectMirrorFolder = async () => {
@@ -1026,12 +1087,12 @@ export function Launcher({ onSelectGame }: LauncherProps) {
               {(games.length > 0 || hasLocalServer || activeRootHandle) && (
                 <button
                   type="button"
-                  disabled={Boolean(driveUploadProgress)}
+                  disabled={isDriveUploading || Boolean(driveUploadProgress)}
                   class="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-white text-xs font-bold shadow"
                   title="현재 로컬 폴더의 ROM, BIOS, 커버, 세이브(.saves)를 Google Drive/Web-MAME에 그대로 동기화합니다."
                   onClick={handlePushCurrentLocalToDrive}
                 >
-                  ☁️ Drive로 동기화
+                  {isDriveUploading ? "⏳ 동기화 중..." : "☁️ Drive로 동기화"}
                 </button>
               )}
               {activeRootHandle && !isStaticHost && (
@@ -1071,30 +1132,41 @@ export function Launcher({ onSelectGame }: LauncherProps) {
                   {hasLocalServer && (
                     <button
                       type="button"
-                      disabled={Boolean(driveUploadProgress)}
+                      disabled={isDriveUploading || Boolean(driveUploadProgress)}
                       class="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-white text-xs font-bold shadow"
                       title="로컬 개발 서버의 ~/games/mame 전체(ROM · BIOS · 커버 · .saves)를 폴더 선택 없이 바로 Google Drive로 올립니다."
                       onClick={handleDriveUploadLocalServer}
                     >
-                      ⬆️ ~/games/mame 동기화
+                      {isDriveUploading
+                        ? "⏳ 동기화 중..."
+                        : "⬆️ ~/games/mame 동기화"}
                     </button>
                   )}
                   <button
                     type="button"
-                    disabled={Boolean(driveUploadProgress)}
+                    disabled={isDriveUploading || Boolean(driveUploadProgress)}
                     class="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white text-xs font-bold"
                     title="내 컴퓨터의 MAME 폴더 전체(ROM · BIOS · 커버 · .saves)를 통째로 Google Drive에 올립니다."
                     onClick={handleDriveUploadFolder}
                   >
-                    📁 로컬 폴더 올리기
+                    {isDriveUploading ? "⏳ 업로드 중..." : "📁 로컬 폴더 올리기"}
                   </button>
                   <button
                     type="button"
-                    disabled={Boolean(driveUploadProgress)}
+                    disabled={isDriveUploading || Boolean(driveUploadProgress)}
                     class="launcher-btn-secondary disabled:opacity-50"
                     onClick={() => driveUploadInputRef.current?.click()}
                   >
                     ⬆ 파일 추가
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDriveUploading || Boolean(driveUploadProgress)}
+                    class="launcher-btn-secondary disabled:opacity-50"
+                    title="Google Drive/Web-MAME 안의 중복 파일을 찾아 최신 1개만 남기고 나머지를 휴지통으로 정리합니다."
+                    onClick={handleDeduplicateDrive}
+                  >
+                    🧹 중복 정리
                   </button>
                   {hasFileSystemAccessApi() &&
                     (activeMirrorHandle ? (
