@@ -114,6 +114,15 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     () => lookupArcadeCheats(game.romShortName).length > 0,
   );
   const [runningCheatId, setRunningCheatId] = useState<string | null>(null);
+  const [turboMode, setTurboMode] = useState<boolean>(false);
+  const [isSpinActive, setIsSpinActive] = useState<boolean>(false);
+  const turboModeRef = useRef<boolean>(false);
+  const turboHoldSourcesRef = useRef<Set<string>>(new Set());
+  const spinHoldSourcesRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    turboModeRef.current = turboMode;
+  }, [turboMode]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [slots, setSlots] = useState<SaveStateSlotMeta[]>([]);
   const [toast, setToast] = useState<string>("");
@@ -477,6 +486,105 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     [activeCore, onCoreChanged],
   );
 
+  // Turbo Fire (연타) & 360° Lever Spin (레버 돌리기) engine
+  useEffect(() => {
+    const SPIN_STEPS: ArcadeButtonId[][] = [
+      ["up"],
+      ["up", "right"],
+      ["right"],
+      ["down", "right"],
+      ["down"],
+      ["down", "left"],
+      ["left"],
+      ["up", "left"],
+    ];
+
+    let turboIsDown = false;
+    let spinStepIdx = 0;
+    const activeSpinDirs = new Set<ArcadeButtonId>();
+
+    const releaseTurbo = () => {
+      if (turboIsDown) {
+        nostalgistRef.current?.pressUp({
+          button: mapGameButton("b"),
+          player: 1,
+        });
+        turboIsDown = false;
+      }
+    };
+
+    const releaseSpin = () => {
+      if (activeSpinDirs.size > 0) {
+        const inst = nostalgistRef.current;
+        for (const dir of activeSpinDirs) {
+          inst?.pressUp({ button: dir, player: 1 });
+        }
+        activeSpinDirs.clear();
+      }
+    };
+
+    const turboTimer = window.setInterval(() => {
+      const inst = nostalgistRef.current;
+      if (
+        !inst ||
+        isLoading ||
+        bootError ||
+        isPaused ||
+        showControlsModal ||
+        turboHoldSourcesRef.current.size === 0
+      ) {
+        releaseTurbo();
+        return;
+      }
+      const btn = mapGameButton("b");
+      if (turboIsDown) {
+        inst.pressUp({ button: btn, player: 1 });
+        turboIsDown = false;
+      } else {
+        inst.pressDown({ button: btn, player: 1 });
+        turboIsDown = true;
+      }
+    }, 34);
+
+    const spinTimer = window.setInterval(() => {
+      const inst = nostalgistRef.current;
+      if (
+        !inst ||
+        isLoading ||
+        bootError ||
+        isPaused ||
+        showControlsModal ||
+        spinHoldSourcesRef.current.size === 0
+      ) {
+        releaseSpin();
+        return;
+      }
+      const nextDirs = new Set<ArcadeButtonId>(
+        SPIN_STEPS[spinStepIdx % SPIN_STEPS.length],
+      );
+      spinStepIdx += 1;
+      for (const dir of activeSpinDirs) {
+        if (!nextDirs.has(dir)) {
+          inst.pressUp({ button: dir, player: 1 });
+          activeSpinDirs.delete(dir);
+        }
+      }
+      for (const dir of nextDirs) {
+        if (!activeSpinDirs.has(dir)) {
+          inst.pressDown({ button: dir, player: 1 });
+          activeSpinDirs.add(dir);
+        }
+      }
+    }, 28);
+
+    return () => {
+      window.clearInterval(turboTimer);
+      window.clearInterval(spinTimer);
+      releaseTurbo();
+      releaseSpin();
+    };
+  }, [bootError, isLoading, isPaused, mapGameButton, showControlsModal]);
+
   // Live-remappable physical-code keyboard router (immune to Korean IME, zero restart on rebind!)
   useEffect(() => {
     const releaseAllHeld = () => {
@@ -491,6 +599,13 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         }
       }
       heldButtonsRef.current.clear();
+      for (const key of Array.from(turboHoldSourcesRef.current)) {
+        if (key.startsWith("key:")) turboHoldSourcesRef.current.delete(key);
+      }
+      for (const key of Array.from(spinHoldSourcesRef.current)) {
+        if (key.startsWith("key:")) spinHoldSourcesRef.current.delete(key);
+      }
+      setIsSpinActive(spinHoldSourcesRef.current.size > 0);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -544,10 +659,41 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         return;
       }
 
+      // Dedicated Turbo Fire hold keys (H or T)
+      if (
+        (e.code === "KeyH" || e.code === "KeyT") &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !codeLookup.has(e.code)
+      ) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        turboHoldSourcesRef.current.add(`key:${e.code}`);
+        return;
+      }
+
+      // Dedicated 360° Lever Spin hold keys (G or R)
+      if (
+        (e.code === "KeyG" || e.code === "KeyR") &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !codeLookup.has(e.code)
+      ) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        spinHoldSourcesRef.current.add(`key:${e.code}`);
+        setIsSpinActive(true);
+        return;
+      }
+
       const mapped = codeLookup.get(e.code);
       if (mapped) {
         e.preventDefault();
         e.stopImmediatePropagation();
+        if (mapped.button === "b" && mapped.player === 1 && turboModeRef.current) {
+          turboHoldSourcesRef.current.add(`key:${e.code}`);
+          return;
+        }
         if (!e.repeat && !heldButtonsRef.current.has(e.code)) {
           const resolved = {
             button: mapGameButton(mapped.button),
@@ -569,6 +715,15 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       if (showControlsModal) {
         e.stopImmediatePropagation();
         return;
+      }
+      if (turboHoldSourcesRef.current.delete(`key:${e.code}`)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+      if (spinHoldSourcesRef.current.delete(`key:${e.code}`)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setIsSpinActive(spinHoldSourcesRef.current.size > 0);
       }
       const inst = nostalgistRef.current;
       if (!inst) return;
@@ -604,6 +759,10 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
   const handleTouchDown = useCallback(
     (button: ArcadeButtonId) => {
+      if (button === "b" && turboModeRef.current) {
+        turboHoldSourcesRef.current.add("touch:b");
+        return;
+      }
       nostalgistRef.current?.pressDown({
         button: mapGameButton(button),
         player: 1,
@@ -614,6 +773,9 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
   const handleTouchUp = useCallback(
     (button: ArcadeButtonId) => {
+      if (button === "b" && turboHoldSourcesRef.current.delete("touch:b")) {
+        return;
+      }
       nostalgistRef.current?.pressUp({
         button: mapGameButton(button),
         player: 1,
@@ -657,6 +819,11 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         inst?.pressUp({ button: mapGameButton(btn), player: 1 });
       }
       prevPressed.clear();
+      turboHoldSourcesRef.current.delete("gamepad:r2");
+      turboHoldSourcesRef.current.delete("gamepad:b");
+      if (spinHoldSourcesRef.current.delete("gamepad:l2")) {
+        setIsSpinActive(spinHoldSourcesRef.current.size > 0);
+      }
     };
 
     const getPrimaryGamepad = (): Gamepad | null => {
@@ -761,13 +928,38 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
       // Action buttons (Xbox / Razer Kishi / Backbone / PlayStation standard layout)
       // A (bottom) -> Btn 1 (b), B (right) -> Btn 2 (a), X (left) -> Btn 3 (y), Y (top) -> Btn 4 (x)
-      // LB/LT -> Btn 5 (l), RB/RT -> Btn 6 (r), View/Select -> Coin (select), Menu/Start -> 1P (start)
-      if (isBtnPressed(gp, 0)) nextPressed.add("b");
+      // LB -> Btn 5 (l), RB -> Btn 6 (r), View/Select -> Coin (select), Menu/Start -> 1P (start)
+      // R2 (RT, idx 7) -> Dedicated Turbo Fire (연타), L2 (LT, idx 6) -> Dedicated 360° Lever Spin (레버 돌리기)
+      const r2Pressed = isBtnPressed(gp, 7);
+      const l2Pressed = isBtnPressed(gp, 6);
+
+      if (r2Pressed) {
+        turboHoldSourcesRef.current.add("gamepad:r2");
+      } else {
+        turboHoldSourcesRef.current.delete("gamepad:r2");
+      }
+
+      if (l2Pressed) {
+        if (!spinHoldSourcesRef.current.has("gamepad:l2")) {
+          spinHoldSourcesRef.current.add("gamepad:l2");
+          setIsSpinActive(true);
+        }
+      } else if (spinHoldSourcesRef.current.delete("gamepad:l2")) {
+        setIsSpinActive(spinHoldSourcesRef.current.size > 0);
+      }
+
+      const btn0Pressed = isBtnPressed(gp, 0);
+      if (btn0Pressed && turboModeRef.current) {
+        turboHoldSourcesRef.current.add("gamepad:b");
+      } else {
+        turboHoldSourcesRef.current.delete("gamepad:b");
+        if (btn0Pressed) nextPressed.add("b");
+      }
       if (isBtnPressed(gp, 1)) nextPressed.add("a");
       if (isBtnPressed(gp, 2)) nextPressed.add("y");
       if (isBtnPressed(gp, 3)) nextPressed.add("x");
-      if (isBtnPressed(gp, 4) || isBtnPressed(gp, 6)) nextPressed.add("l");
-      if (isBtnPressed(gp, 5) || isBtnPressed(gp, 7)) nextPressed.add("r");
+      if (isBtnPressed(gp, 4)) nextPressed.add("l");
+      if (isBtnPressed(gp, 5)) nextPressed.add("r");
       if (isBtnPressed(gp, 8)) nextPressed.add("select");
       if (isBtnPressed(gp, 9)) nextPressed.add("start");
 
@@ -894,6 +1086,55 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
             </svg>
+          </button>
+
+          {/* Turbo Fire Mode Toggle (연타 모드 ON/OFF) */}
+          <button
+            type="button"
+            class={`game__header__item ${turboMode ? "bg-amber-500 text-gray-950 font-bold" : "text-amber-300/80"}`}
+            title={
+              turboMode
+                ? "연타 모드 켜짐 (공격 버튼 누르고 있으면 자동 연타 · 클릭해 끄기)"
+                : "연타 모드 켜기 (또는 키보드 H/T · 패드 R2 홀드)"
+            }
+            onClick={() => {
+              setTurboMode((prev) => {
+                const next = !prev;
+                showToast(
+                  next
+                    ? "⚡ 연타 모드 ON (공격 키 꾹 누르면 자동 연타)"
+                    : "연타 모드 OFF",
+                  1600,
+                );
+                return next;
+              });
+            }}
+          >
+            <span class="text-sm leading-none block">⚡</span>
+          </button>
+
+          {/* 360° Lever Spin Hold Button (레버 돌리기) */}
+          <button
+            type="button"
+            class={`game__header__item ${isSpinActive ? "bg-sky-500 text-gray-950" : "text-sky-300/90"}`}
+            title="레버 돌리기 (누르고 있으면 360° 고속 회전 · 키보드 G/R · 패드 L2)"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+              spinHoldSourcesRef.current.add("toolbar");
+              setIsSpinActive(true);
+            }}
+            onPointerUp={(e) => {
+              e.preventDefault();
+              spinHoldSourcesRef.current.delete("toolbar");
+              setIsSpinActive(spinHoldSourcesRef.current.size > 0);
+            }}
+            onPointerCancel={() => {
+              spinHoldSourcesRef.current.delete("toolbar");
+              setIsSpinActive(spinHoldSourcesRef.current.size > 0);
+            }}
+          >
+            <span class="text-sm leading-none block">🌀</span>
           </button>
 
           {/* Keymap / Controls Settings */}
@@ -1501,7 +1742,8 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
             <div class="text-[11px] text-gray-400 leading-relaxed pt-2 border-t border-gray-800 space-y-1.5">
               <div>
-                • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">P</kbd> 일시정지
+                • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">P</kbd> 일시정지<br />
+                • 편의 키: <kbd class="kbd">H</kbd>/<kbd class="kbd">T</kbd> ⚡ 공격 연타 (홀드) · <kbd class="kbd">G</kbd>/<kbd class="kbd">R</kbd> 🌀 레버 360° 돌리기 (홀드)
               </div>
               <div class="rounded-lg bg-gray-950/90 border border-gray-800 px-3 py-2 text-gray-300">
                 <div class="flex items-center justify-between gap-2 mb-1">
@@ -1519,7 +1761,8 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                   )}
                 </div>
                 <div class="text-[11px] text-gray-400">
-                  이동: 십자키 / 좌측 스틱 · 버튼 1~4: <kbd class="kbd">A</kbd> <kbd class="kbd">B</kbd> <kbd class="kbd">X</kbd> <kbd class="kbd">Y</kbd> · 버튼 5~6: <kbd class="kbd">L1/L2</kbd> <kbd class="kbd">R1/R2</kbd> · 코인: <kbd class="kbd">Select/View</kbd> · 시작: <kbd class="kbd">Start/Menu</kbd>
+                  이동: 십자키 / 좌측 스틱 · 버튼 1~4: <kbd class="kbd">A</kbd> <kbd class="kbd">B</kbd> <kbd class="kbd">X</kbd> <kbd class="kbd">Y</kbd> · 버튼 5~6: <kbd class="kbd">L1</kbd> <kbd class="kbd">R1</kbd> · 코인: <kbd class="kbd">Select</kbd> · 시작: <kbd class="kbd">Start</kbd><br />
+                  <span class="text-amber-300">⚡ 연타: <kbd class="kbd">R2</kbd> 홀드</span> · <span class="text-sky-300">🌀 레버 돌리기: <kbd class="kbd">L2</kbd> 홀드</span>
                 </div>
               </div>
             </div>
