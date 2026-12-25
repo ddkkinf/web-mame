@@ -22,6 +22,7 @@ export const ARCADE_RETROARCH_CONFIG: Record<string, string | number | boolean> 
     savestate_auto_load: false,
     savestate_thumbnail_enable: true,
     video_smooth: false,
+    video_allow_rotate: true,
     aspect_ratio_index: 22, // Core provided aspect ratio (handles vertical shmups automatically!)
     video_scale_integer: false,
 

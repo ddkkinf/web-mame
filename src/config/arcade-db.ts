@@ -1373,6 +1373,7 @@ export const DEFAULT_ARCADE_SNAP_NAMES: Record<string, string> = {
   cninja: "Caveman Ninja (World revision 0).png",
   elevator: "Elevator Action (BA3, 4 PCB version, 1.1).png",
   ffight: "Final Fight (World).png",
+  gunbird: "Gunbird (World).png",
   ichirk: "Ichidant-R (Puzzle _ Action 2) (English).png",
   ichidant: "Ichidant-R (Puzzle _ Action 2) (English).png",
   nbbatman: "Ninja Baseball Bat Man (World).png",
