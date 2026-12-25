@@ -1331,7 +1331,7 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     releaseYear: 1988,
     developer: "Taito",
     genre: "플랫포머 액션",
-    defaultCore: "fbneo",
+    defaultCore: "mame2003_plus",
   },
   stadhero: {
     title: "스타디움 히어로",
@@ -1339,7 +1339,7 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     releaseYear: 1988,
     developer: "Data East",
     genre: "스포츠 (야구)",
-    defaultCore: "fbneo",
+    defaultCore: "mame2003_plus",
   },
   btlkroad: {
     title: "배틀 K-로드",
@@ -1347,7 +1347,7 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     releaseYear: 1994,
     developer: "Psikyo",
     genre: "대전 격투",
-    defaultCore: "fbneo",
+    defaultCore: "mame2003_plus",
   },
   elevator: {
     title: "엘리베이터 액션",

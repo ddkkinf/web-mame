@@ -3,6 +3,7 @@ import {
   ArcadeCoreId,
   getDefaultArcadeSnapUrl,
   isKnownBiosFile,
+  lookupKnownArcadeRom,
 } from "../config/arcade-db";
 import { md5Hex } from "../utils/md5";
 import {
@@ -271,8 +272,10 @@ export async function loadPersistedGoogleDriveCatalog(): Promise<CachedGoogleDri
         } catch {
           // Ignore individual cover cache errors
         }
+        const known = lookupKnownArcadeRom(item.romName);
         return {
           ...item,
+          core: known?.defaultCore ?? item.core,
           coverImage: coverImage || getDefaultArcadeSnapUrl(item.romName),
         };
       }),
