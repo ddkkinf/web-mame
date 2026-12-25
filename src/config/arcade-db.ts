@@ -116,6 +116,8 @@ export interface KnownArcadeRomEntry {
   defaultCore?: ArcadeCoreId;
   requiredBios?: string[];
   vertical?: boolean;
+  /** Some arcade cabinets (e.g. Wonder Boy in Monster Land) wired Button 1=Jump, Button 2=Attack */
+  swapAttackJump?: boolean;
   description?: string;
 }
 
@@ -1019,6 +1021,7 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     developer: "Westone / Sega",
     genre: "액션 RPG",
     defaultCore: "fbneo",
+    swapAttackJump: true,
   },
   wboy: {
     title: "원더보이",

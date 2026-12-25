@@ -2,7 +2,12 @@
 import { saveAs } from "file-saver";
 import type { Nostalgist } from "nostalgist";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ARCADE_CORES, ARCADE_CORE_MAP, ArcadeCoreId } from "../config/arcade-db";
+import {
+  ARCADE_CORES,
+  ARCADE_CORE_MAP,
+  ArcadeCoreId,
+  lookupKnownArcadeRom,
+} from "../config/arcade-db";
 import {
   ArcadeCheatEntry,
   lookupArcadeCheats,
@@ -91,6 +96,19 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const gameCheats = useMemo(
     () => lookupArcadeCheats(game.romShortName),
     [game.romShortName],
+  );
+  const swapAttackJump = useMemo(
+    () => Boolean(lookupKnownArcadeRom(game.romName)?.swapAttackJump),
+    [game.romName],
+  );
+  const mapGameButton = useCallback(
+    (btn: ArcadeButtonId): ArcadeButtonId => {
+      if (!swapAttackJump) return btn;
+      if (btn === "b") return "a";
+      if (btn === "a") return "b";
+      return btn;
+    },
+    [swapAttackJump],
   );
   const [showCheatPanel, setShowCheatPanel] = useState<boolean>(
     () => lookupArcadeCheats(game.romShortName).length > 0,
@@ -520,8 +538,12 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (!e.repeat && !heldButtonsRef.current.has(e.code)) {
-          heldButtonsRef.current.set(e.code, mapped);
-          inst.pressDown({ button: mapped.button, player: mapped.player });
+          const resolved = {
+            button: mapGameButton(mapped.button),
+            player: mapped.player,
+          };
+          heldButtonsRef.current.set(e.code, resolved);
+          inst.pressDown({ button: resolved.button, player: resolved.player });
         }
         return;
       }
@@ -564,17 +586,30 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     handleSaveSlot,
     handleTogglePause,
     keyConfig,
+    mapGameButton,
     rebindingAction,
     showControlsModal,
   ]);
 
-  const handleTouchDown = useCallback((button: ArcadeButtonId) => {
-    nostalgistRef.current?.pressDown({ button, player: 1 });
-  }, []);
+  const handleTouchDown = useCallback(
+    (button: ArcadeButtonId) => {
+      nostalgistRef.current?.pressDown({
+        button: mapGameButton(button),
+        player: 1,
+      });
+    },
+    [mapGameButton],
+  );
 
-  const handleTouchUp = useCallback((button: ArcadeButtonId) => {
-    nostalgistRef.current?.pressUp({ button, player: 1 });
-  }, []);
+  const handleTouchUp = useCallback(
+    (button: ArcadeButtonId) => {
+      nostalgistRef.current?.pressUp({
+        button: mapGameButton(button),
+        player: 1,
+      });
+    },
+    [mapGameButton],
+  );
 
   const handleRunCheatMacro = useCallback(
     async (cheat: ArcadeCheatEntry) => {
@@ -608,7 +643,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     const releaseAllGamepadButtons = () => {
       const inst = nostalgistRef.current;
       for (const btn of prevPressed) {
-        inst?.pressUp({ button: btn, player: 1 });
+        inst?.pressUp({ button: mapGameButton(btn), player: 1 });
       }
       prevPressed.clear();
     };
@@ -728,13 +763,13 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       // Emit only edge transitions
       for (const btn of prevPressed) {
         if (!nextPressed.has(btn)) {
-          inst.pressUp({ button: btn, player: 1 });
+          inst.pressUp({ button: mapGameButton(btn), player: 1 });
           prevPressed.delete(btn);
         }
       }
       for (const btn of nextPressed) {
         if (!prevPressed.has(btn)) {
-          inst.pressDown({ button: btn, player: 1 });
+          inst.pressDown({ button: mapGameButton(btn), player: 1 });
           prevPressed.add(btn);
         }
       }
@@ -752,7 +787,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       window.removeEventListener("gamepaddisconnected", onGamepadDisconnected);
       releaseAllGamepadButtons();
     };
-  }, [bootError, isLoading, showControlsModal, showToast]);
+  }, [bootError, isLoading, mapGameButton, showControlsModal, showToast]);
 
   const slotMap = new Map(slots.map((s) => [s.slot, s]));
 
