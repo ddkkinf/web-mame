@@ -1359,6 +1359,48 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
   },
 };
 
+const LIBRETRO_MAME_SNAPS_BASE =
+  "https://raw.githubusercontent.com/libretro-thumbnails/MAME/master/Named_Snaps/";
+
+/**
+ * Verified Libretro MAME `Named_Snaps` filenames for built-in screenshot fallbacks
+ * when a local or Google Drive `covers/<rom>.png` is not yet saved.
+ */
+export const DEFAULT_ARCADE_SNAP_NAMES: Record<string, string> = {
+  atetris: "Tetris (set 1).png",
+  btlkroad: "Battle K-Road.png",
+  bublbobl: "Bubble Bobble (Japan, Ver 0.1).png",
+  cninja: "Caveman Ninja (World revision 0).png",
+  elevator: "Elevator Action (BA3, 4 PCB version, 1.1).png",
+  ffight: "Final Fight (World).png",
+  ichirk: "Ichidant-R (Puzzle _ Action 2) (English).png",
+  ichidant: "Ichidant-R (Puzzle _ Action 2) (English).png",
+  nbbatman: "Ninja Baseball Bat Man (World).png",
+  stadhero: "Stadium Hero (Japan).png",
+  tantr: "Puzzle _ Action_ Tant-R (Japan).png",
+  tnzs: "The NewZealand Story (Japan, new version) (P0-043A PCB).png",
+  tumblep: "Tumble Pop (World).png",
+  twincobr: "Twin Cobra (World).png",
+  wbml: "Wonder Boy in Monster Land (Japan New Ver., MC-8123, 317-0043).png",
+  wboy: "Wonder Boy (set 1, 315-5177).png",
+  wofj: "Tenchi wo Kurau II - Sekiheki no Tatakai (Japan 921031).png",
+  wof: "Warriors of Fate (World 921031).png",
+};
+
+export function getDefaultArcadeSnapUrl(
+  romFileName: string,
+): string | undefined {
+  const base = romFileName
+    .split("/")
+    .pop()
+    ?.replace(/\.(zip|7z)$/i, "")
+    .toLowerCase();
+  if (!base) return undefined;
+  const snapFile = DEFAULT_ARCADE_SNAP_NAMES[base];
+  if (!snapFile) return undefined;
+  return `${LIBRETRO_MAME_SNAPS_BASE}${encodeURIComponent(snapFile)}`;
+}
+
 export function lookupKnownArcadeRom(
   romFileName: string,
 ): KnownArcadeRomEntry | undefined {

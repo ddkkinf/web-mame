@@ -1,6 +1,7 @@
 import {
   ARCADE_CORE_MAP,
   ArcadeCoreId,
+  getDefaultArcadeSnapUrl,
   lookupKnownArcadeRom,
 } from "../config/arcade-db";
 import type { ArcadeGameConfig, GameSourceType } from "./types";
@@ -99,7 +100,8 @@ export function buildArcadeGameConfig(
     core,
     requiredBios: customMeta.requiredBios ?? known?.requiredBios,
     vertical: customMeta.vertical ?? known?.vertical,
-    coverImage: customMeta.coverImage || coverImage,
+    coverImage:
+      customMeta.coverImage || coverImage || getDefaultArcadeSnapUrl(romName),
     badge: customMeta.badge || defaultBadge,
     category: customMeta.category || known?.genre || "아케이드",
     sourceType,

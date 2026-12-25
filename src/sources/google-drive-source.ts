@@ -1,5 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { ArcadeCoreId, isKnownBiosFile } from "../config/arcade-db";
+import {
+  ArcadeCoreId,
+  getDefaultArcadeSnapUrl,
+  isKnownBiosFile,
+} from "../config/arcade-db";
 import { md5Hex } from "../utils/md5";
 import {
   CustomArcadeMeta,
@@ -267,7 +271,10 @@ export async function loadPersistedGoogleDriveCatalog(): Promise<CachedGoogleDri
         } catch {
           // Ignore individual cover cache errors
         }
-        return { ...item, coverImage };
+        return {
+          ...item,
+          coverImage: coverImage || getDefaultArcadeSnapUrl(item.romName),
+        };
       }),
     );
 
