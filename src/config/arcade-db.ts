@@ -1311,6 +1311,15 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     genre: "퍼즐 / 미니게임",
     defaultCore: "fbneo",
   },
+  sandor: {
+    title: "퍼즐 & 액션: 산도알",
+    originalTitle: "Puzzle & Action: Sando-R",
+    releaseYear: 1995,
+    developer: "Sega",
+    genre: "퍼즐 / 미니게임",
+    defaultCore: "mame2003_plus",
+    requiredBios: ["stvbios.zip"],
+  },
   atetris: {
     title: "테트리스 (아타리)",
     originalTitle: "Tetris (Atari)",
@@ -1380,6 +1389,7 @@ export const DEFAULT_ARCADE_SNAP_NAMES: Record<string, string> = {
   ichirk: "Ichidant-R (Puzzle _ Action 2) (English).png",
   ichidant: "Ichidant-R (Puzzle _ Action 2) (English).png",
   nbbatman: "Ninja Baseball Bat Man (World).png",
+  sandor: "Puzzle _ Action_ Sando-R (J 951114 V1.000).png",
   stadhero: "Stadium Hero (Japan).png",
   tantr: "Puzzle _ Action_ Tant-R (Japan).png",
   tnzs: "The NewZealand Story (Japan, new version) (P0-043A PCB).png",
