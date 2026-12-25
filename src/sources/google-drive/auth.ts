@@ -14,9 +14,13 @@ export interface GoogleAuthSession {
 
 const GIS_SCRIPT_URL = "https://accounts.google.com/gsi/client";
 const CLIENT_ID_STORAGE_KEY = "web-mame-google-client-id";
+const SHARED_DOSBOX_CLIENT_ID_KEY = "web-dosbox-google-client-id";
 const AUTH_SESSION_STORAGE_KEY = "web-mame-google-auth-session";
+const SHARED_DOSBOX_AUTH_SESSION_KEY = "web-dosbox-google-auth-session";
 const LAST_USER_STORAGE_KEY = "web-mame-google-last-user";
+const SHARED_DOSBOX_LAST_USER_KEY = "web-dosbox-google-last-user";
 const LOGIN_HINT_STORAGE_KEY = "web-mame-google-login-hint";
+const SHARED_DOSBOX_LOGIN_HINT_KEY = "web-dosbox-google-login-hint";
 
 const GOOGLE_DRIVE_SCOPES = [
   "https://www.googleapis.com/auth/drive.file",
@@ -33,7 +37,8 @@ function restoreSessionFromStorage(): GoogleAuthSession | null {
   try {
     const raw =
       window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY) ||
-      window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+      window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY) ||
+      window.localStorage.getItem(SHARED_DOSBOX_AUTH_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as GoogleAuthSession;
     if (!parsed?.accessToken || !parsed?.expiresAt) return null;
@@ -69,7 +74,9 @@ function persistSessionToStorage(session: GoogleAuthSession | null): void {
 export function getLastSignedInGoogleUser(): GoogleUserProfile | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(LAST_USER_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(LAST_USER_STORAGE_KEY) ||
+      window.localStorage.getItem(SHARED_DOSBOX_LAST_USER_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as GoogleUserProfile;
     return parsed?.email ? parsed : null;
@@ -101,7 +108,9 @@ export function getConfiguredGoogleClientId(): string {
   if (typeof window !== "undefined") {
     try {
       const override = (
-        window.localStorage.getItem(CLIENT_ID_STORAGE_KEY) || ""
+        window.localStorage.getItem(CLIENT_ID_STORAGE_KEY) ||
+        window.localStorage.getItem(SHARED_DOSBOX_CLIENT_ID_KEY) ||
+        ""
       ).trim();
       if (override) return override;
     } catch {
@@ -156,6 +165,7 @@ export function getSavedGoogleLoginHint(): string | undefined {
   try {
     return (
       window.localStorage.getItem(LOGIN_HINT_STORAGE_KEY)?.trim() ||
+      window.localStorage.getItem(SHARED_DOSBOX_LOGIN_HINT_KEY)?.trim() ||
       getLastSignedInGoogleUser()?.email ||
       undefined
     );

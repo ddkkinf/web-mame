@@ -17,11 +17,15 @@ import {
   clearAllDriveCache,
   clearCachedBrowserSession,
   clearCachedGoogleDriveSession,
+  clearPersistedDriveMirrorHandle,
   clearPersistedRootDirHandle,
   connectGoogleDriveAccount,
   createCustomZipLaunchSession,
   disconnectGoogleDriveAccount,
+  ensureMirrorHandleReadable,
+  ensureMirrorHandleWritable,
   fetchLocalServerGames,
+  getActiveDriveMirrorHandle,
   getBuiltInGoogleClientId,
   getCachedBrowserSession,
   getCachedGoogleDriveSession,
@@ -31,15 +35,21 @@ import {
   getLastSignedInGoogleUser,
   hasFileSystemAccessApi,
   loadGoogleIdentityServices,
+  loadPersistedDriveMirrorHandle,
   loadPersistedGoogleDriveCatalog,
   loadPersistedRootDirHandle,
   resolveRuntimeSource,
+  savePersistedDriveMirrorHandle,
   scanDirectoryHandleForGames,
   scanFileListForGames,
   scanGoogleDriveGames,
+  setActiveDriveMirrorHandle,
   setCustomGoogleClientId,
   trySilentGoogleReconnect,
+  uploadDirectoryHandleToGoogleDrive,
+  uploadFileListToGoogleDrive,
   uploadFilesToGoogleDrive,
+  uploadLocalServerToGoogleDrive,
 } from "../sources";
 
 type StorageMode = "local" | "google-drive";
@@ -125,6 +135,7 @@ export function Launcher({ onSelectGame }: LauncherProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isStaticHost, setIsStaticHost] = useState<boolean>(false);
+  const [hasLocalServer, setHasLocalServer] = useState<boolean>(false);
 
   const [coreOverrides, setCoreOverrides] = useState<Record<string, string>>(
     () => loadJsonRecord(CORE_OVERRIDES_KEY),
@@ -139,6 +150,13 @@ export function Launcher({ onSelectGame }: LauncherProps) {
   const [pendingReconnectHandle, setPendingReconnectHandle] = useState<
     any | null
   >(null);
+
+  // Google Drive local mirror handle state
+  const [activeMirrorHandle, setActiveMirrorHandle] = useState<any | null>(
+    () => getActiveDriveMirrorHandle(),
+  );
+  const [pendingMirrorReconnectHandle, setPendingMirrorReconnectHandle] =
+    useState<any | null>(null);
 
   // Google Drive state
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(
@@ -169,6 +187,7 @@ export function Launcher({ onSelectGame }: LauncherProps) {
 
   const dirInputRef = useRef<HTMLInputElement>(null);
   const driveUploadInputRef = useRef<HTMLInputElement>(null);
+  const driveFolderUploadInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -253,6 +272,7 @@ export function Launcher({ onSelectGame }: LauncherProps) {
       setBiosFiles(data.biosFiles);
       setDisplayDir(data.displayDir);
       setIsStaticHost(Boolean(data.isStaticHost));
+      setHasLocalServer(!data.isStaticHost);
     } catch (err) {
       if (!mountedRef.current) return;
       setLoadError(
@@ -296,6 +316,42 @@ export function Launcher({ onSelectGame }: LauncherProps) {
       });
     } else {
       loadGoogleIdentityServices().catch(() => undefined);
+
+      // Probe whether local dev server (/api/local-mame) is available for 1-click upload
+      fetch("/api/local-mame", { cache: "no-store" })
+        .then((res) => {
+          const ct = res.headers.get("content-type") || "";
+          const available = res.ok && ct.includes("application/json");
+          if (active) {
+            setHasLocalServer(available);
+            setIsStaticHost(!available);
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setHasLocalServer(false);
+            setIsStaticHost(true);
+          }
+        });
+
+      // Restore persisted local mirror handle (or reuse local mode's active folder handle)
+      loadPersistedDriveMirrorHandle().then(async (savedMirror) => {
+        if (!active) return;
+        const candidate = savedMirror ?? activeRootHandle;
+        if (!candidate) return;
+        const canWrite = await ensureMirrorHandleWritable(candidate, false);
+        const canRead =
+          canWrite || (await ensureMirrorHandleReadable(candidate, false));
+        if (!active) return;
+        if (canRead) {
+          setActiveDriveMirrorHandle(candidate);
+          setActiveMirrorHandle(candidate);
+          setPendingMirrorReconnectHandle(null);
+        } else {
+          setPendingMirrorReconnectHandle(candidate);
+        }
+      });
+
       loadPersistedGoogleDriveCatalog().then(async (persisted) => {
         if (!active) return;
         if (persisted) {
@@ -438,6 +494,30 @@ export function Launcher({ onSelectGame }: LauncherProps) {
     setStatusMessage("Google Drive 연결을 해제했습니다.");
   };
 
+  const ensureGoogleDriveReady = useCallback(async (): Promise<boolean> => {
+    if (!getConfiguredGoogleClientId()) {
+      setShowDriveConfigModal(true);
+      setStatusMessage(
+        "먼저 Google OAuth Client ID를 입력해 주세요. (web-dosbox의 Client ID를 그대로 사용할 수 있습니다)",
+      );
+      return false;
+    }
+    if (getGoogleAuthSession()) {
+      setIsDriveConnected(true);
+      return true;
+    }
+    const silent = await trySilentGoogleReconnect();
+    if (silent) {
+      setGoogleUser(silent.user);
+      setIsDriveConnected(true);
+      return true;
+    }
+    const auth = await connectGoogleDriveAccount({ prompt: "select_account" });
+    setGoogleUser(auth.user);
+    setIsDriveConnected(true);
+    return true;
+  }, []);
+
   const handleDriveUploadFiles = async (e: Event) => {
     const input = e.currentTarget as HTMLInputElement;
     const files = input.files ? Array.from(input.files) : [];
@@ -446,6 +526,8 @@ export function Launcher({ onSelectGame }: LauncherProps) {
     setLoadError(null);
     setStatusMessage(null);
     try {
+      const ready = await ensureGoogleDriveReady();
+      if (!ready) return;
       const res = await uploadFilesToGoogleDrive(files, (p) =>
         setDriveUploadProgress(p),
       );
@@ -453,13 +535,230 @@ export function Launcher({ onSelectGame }: LauncherProps) {
       setStatusMessage(
         `Google Drive 업로드 완료: 신규/갱신 ${res.uploaded}개, 동일 건너뜀 ${res.skipped}개`,
       );
-      await loadGoogleDriveGames();
+      if (storageMode === "google-drive") {
+        await loadGoogleDriveGames();
+      }
     } catch (err) {
       setDriveUploadProgress(null);
       setLoadError(
         err instanceof Error ? err.message : "Google Drive 업로드 실패",
       );
     }
+  };
+
+  const handleDriveUploadLocalServer = async () => {
+    setLoadError(null);
+    setStatusMessage(null);
+    try {
+      const ready = await ensureGoogleDriveReady();
+      if (!ready) return;
+      const res = await uploadLocalServerToGoogleDrive((p) =>
+        setDriveUploadProgress(p),
+      );
+      setDriveUploadProgress(null);
+      setStatusMessage(
+        `${res.displayDir} → Google Drive 동기화 완료: 신규/갱신 ${res.uploaded}개, 동일/최신 건너뜀 ${res.skipped}개 (ROM · BIOS · 세이브 포함)`,
+      );
+      if (storageMode === "google-drive") {
+        await loadGoogleDriveGames();
+      }
+    } catch (err) {
+      setDriveUploadProgress(null);
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "로컬 서버 → Google Drive 동기화 실패",
+      );
+    }
+  };
+
+  const handleDriveUploadFolder = async () => {
+    setLoadError(null);
+    setStatusMessage(null);
+    try {
+      const ready = await ensureGoogleDriveReady();
+      if (!ready) return;
+
+      if (hasFileSystemAccessApi()) {
+        let dirHandle: any;
+        try {
+          dirHandle = await (window as any).showDirectoryPicker({
+            id: "web-mame-drive-upload",
+            mode: "readwrite",
+          });
+        } catch (err: any) {
+          if (err?.name === "AbortError") return;
+          throw err;
+        }
+
+        const res = await uploadDirectoryHandleToGoogleDrive(dirHandle, (p) =>
+          setDriveUploadProgress(p),
+        );
+        setDriveUploadProgress(null);
+
+        // Automatically attach this local folder as the Google Drive mirror for 2-way save sync
+        await savePersistedDriveMirrorHandle(dirHandle);
+        setActiveDriveMirrorHandle(dirHandle);
+        setActiveMirrorHandle(dirHandle);
+        setPendingMirrorReconnectHandle(null);
+
+        setStatusMessage(
+          `로컬 폴더(${dirHandle.name}) → Google Drive 동기화 완료: 신규/갱신 ${res.uploaded}개, 동일/최신 건너뜀 ${res.skipped}개 (로컬 미러 자동 연결됨)`,
+        );
+        if (storageMode === "google-drive") {
+          await loadGoogleDriveGames();
+        }
+      } else {
+        driveFolderUploadInputRef.current?.click();
+      }
+    } catch (err) {
+      setDriveUploadProgress(null);
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "로컬 폴더 → Google Drive 업로드 실패",
+      );
+    }
+  };
+
+  const handleDriveFolderInputFallback = async (e: Event) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const files = input.files;
+    if (!files || files.length === 0) return;
+    setLoadError(null);
+    setStatusMessage(null);
+    try {
+      const ready = await ensureGoogleDriveReady();
+      if (!ready) return;
+      const res = await uploadFileListToGoogleDrive(files, (p) =>
+        setDriveUploadProgress(p),
+      );
+      setDriveUploadProgress(null);
+      setStatusMessage(
+        `로컬 폴더 → Google Drive 동기화 완료: 신규/갱신 ${res.uploaded}개, 동일/최신 건너뜀 ${res.skipped}개`,
+      );
+      if (storageMode === "google-drive") {
+        await loadGoogleDriveGames();
+      }
+    } catch (err) {
+      setDriveUploadProgress(null);
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "로컬 폴더 → Google Drive 업로드 실패",
+      );
+    } finally {
+      input.value = "";
+    }
+  };
+
+  const handlePushCurrentLocalToDrive = async () => {
+    if (activeRootHandle) {
+      setLoadError(null);
+      setStatusMessage(null);
+      try {
+        const ready = await ensureGoogleDriveReady();
+        if (!ready) return;
+        const readable = await ensureMirrorHandleReadable(
+          activeRootHandle,
+          true,
+        );
+        if (!readable) {
+          setLoadError("로컬 폴더 읽기 권한이 필요합니다.");
+          return;
+        }
+        const res = await uploadDirectoryHandleToGoogleDrive(
+          activeRootHandle,
+          (p) => setDriveUploadProgress(p),
+        );
+        setDriveUploadProgress(null);
+
+        if (!activeMirrorHandle) {
+          await savePersistedDriveMirrorHandle(activeRootHandle);
+          setActiveDriveMirrorHandle(activeRootHandle);
+          setActiveMirrorHandle(activeRootHandle);
+          setPendingMirrorReconnectHandle(null);
+        }
+
+        setStatusMessage(
+          `현재 로컬 폴더(${activeRootHandle.name}) → Google Drive 동기화 완료: 신규/갱신 ${res.uploaded}개, 동일/최신 건너뜀 ${res.skipped}개 (ROM · BIOS · 세이브 포함)`,
+        );
+      } catch (err) {
+        setDriveUploadProgress(null);
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : "로컬 폴더 → Google Drive 동기화 실패",
+        );
+      }
+      return;
+    }
+
+    if (hasLocalServer) {
+      await handleDriveUploadLocalServer();
+      return;
+    }
+
+    await handleDriveUploadFolder();
+  };
+
+  const handleConnectMirrorFolder = async () => {
+    if (!hasFileSystemAccessApi()) return;
+    setLoadError(null);
+    try {
+      const handle = await (window as any).showDirectoryPicker({
+        id: "web-mame-drive-mirror",
+        mode: "readwrite",
+      });
+      await savePersistedDriveMirrorHandle(handle);
+      setActiveDriveMirrorHandle(handle);
+      setActiveMirrorHandle(handle);
+      setPendingMirrorReconnectHandle(null);
+      setStatusMessage(
+        `로컬 미러 폴더(${handle.name}) 연결 완료: ROM은 로컬에서 빠르게 읽고, 세이브(.saves)는 Drive와 양방향 동기화됩니다.`,
+      );
+      if (isDriveConnected) {
+        await loadGoogleDriveGames();
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+      setLoadError(
+        err instanceof Error ? err.message : "로컬 미러 폴더 연결 실패",
+      );
+    }
+  };
+
+  const handleReconnectMirrorFolder = async () => {
+    if (!pendingMirrorReconnectHandle) return;
+    setLoadError(null);
+    try {
+      const ok =
+        (await ensureMirrorHandleWritable(pendingMirrorReconnectHandle, true)) ||
+        (await ensureMirrorHandleReadable(pendingMirrorReconnectHandle, true));
+      if (ok) {
+        setActiveDriveMirrorHandle(pendingMirrorReconnectHandle);
+        setActiveMirrorHandle(pendingMirrorReconnectHandle);
+        setPendingMirrorReconnectHandle(null);
+        setStatusMessage(
+          `로컬 미러 폴더(${pendingMirrorReconnectHandle.name})를 다시 연결했습니다.`,
+        );
+        if (isDriveConnected) {
+          await loadGoogleDriveGames();
+        }
+      }
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "로컬 미러 폴더 재연결 실패",
+      );
+    }
+  };
+
+  const handleDisconnectMirrorFolder = async () => {
+    await clearPersistedDriveMirrorHandle();
+    setActiveDriveMirrorHandle(null);
+    setActiveMirrorHandle(null);
+    setPendingMirrorReconnectHandle(null);
+    setStatusMessage("로컬 미러 폴더 연결을 해제했습니다.");
   };
 
   const handleCoreOverrideChange = (gameId: string, core: ArcadeCoreId) => {
@@ -585,6 +884,15 @@ export function Launcher({ onSelectGame }: LauncherProps) {
         multiple
         class="hidden"
         onChange={handleDriveUploadFiles}
+      />
+      <input
+        ref={driveFolderUploadInputRef}
+        type="file"
+        // @ts-expect-error webkitdirectory is non-standard
+        webkitdirectory=""
+        multiple
+        class="hidden"
+        onChange={handleDriveFolderInputFallback}
       />
 
       {/* Global Drag Overlay */}
@@ -715,6 +1023,17 @@ export function Launcher({ onSelectGame }: LauncherProps) {
               >
                 📂 로컬 ROM 폴더 선택
               </button>
+              {(games.length > 0 || hasLocalServer || activeRootHandle) && (
+                <button
+                  type="button"
+                  disabled={Boolean(driveUploadProgress)}
+                  class="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-white text-xs font-bold shadow"
+                  title="현재 로컬 폴더의 ROM, BIOS, 커버, 세이브(.saves)를 Google Drive/Web-MAME에 그대로 동기화합니다."
+                  onClick={handlePushCurrentLocalToDrive}
+                >
+                  ☁️ Drive로 동기화
+                </button>
+              )}
               {activeRootHandle && !isStaticHost && (
                 <button
                   type="button"
@@ -749,19 +1068,68 @@ export function Launcher({ onSelectGame }: LauncherProps) {
                 </button>
               ) : (
                 <>
+                  {hasLocalServer && (
+                    <button
+                      type="button"
+                      disabled={Boolean(driveUploadProgress)}
+                      class="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-white text-xs font-bold shadow"
+                      title="로컬 개발 서버의 ~/games/mame 전체(ROM · BIOS · 커버 · .saves)를 폴더 선택 없이 바로 Google Drive로 올립니다."
+                      onClick={handleDriveUploadLocalServer}
+                    >
+                      ⬆️ ~/games/mame 동기화
+                    </button>
+                  )}
                   <button
                     type="button"
-                    class="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold"
+                    disabled={Boolean(driveUploadProgress)}
+                    class="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white text-xs font-bold"
+                    title="내 컴퓨터의 MAME 폴더 전체(ROM · BIOS · 커버 · .saves)를 통째로 Google Drive에 올립니다."
+                    onClick={handleDriveUploadFolder}
+                  >
+                    📁 로컬 폴더 올리기
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(driveUploadProgress)}
+                    class="launcher-btn-secondary disabled:opacity-50"
                     onClick={() => driveUploadInputRef.current?.click()}
                   >
-                    ⬆ ROM/BIOS 업로드
+                    ⬆ 파일 추가
                   </button>
+                  {hasFileSystemAccessApi() &&
+                    (activeMirrorHandle ? (
+                      <button
+                        type="button"
+                        class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 text-xs font-medium"
+                        title="로컬 미러 연결됨: ROM은 로컬에서 읽고 세이브(.saves)는 Drive와 양방향 동기화됩니다. 클릭하면 해제합니다."
+                        onClick={handleDisconnectMirrorFolder}
+                      >
+                        🔗 미러: {activeMirrorHandle.name} ✕
+                      </button>
+                    ) : pendingMirrorReconnectHandle ? (
+                      <button
+                        type="button"
+                        class="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-gray-950 text-xs font-bold"
+                        onClick={handleReconnectMirrorFolder}
+                      >
+                        🔄 미러({pendingMirrorReconnectHandle.name}) 재연결
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        class="launcher-btn-secondary"
+                        title="로컬 MAME 폴더를 미러로 연결하면 ROM을 로컬에서 빠르게 읽고 세이브를 Drive와 양방향 동기화합니다."
+                        onClick={handleConnectMirrorFolder}
+                      >
+                        🔗 로컬 미러 연결
+                      </button>
+                    ))}
                   <button
                     type="button"
                     class="launcher-btn-secondary"
                     onClick={() => loadGoogleDriveGames()}
                   >
-                    ↻ 동기화
+                    ↻ 새로고침
                   </button>
                   <button
                     type="button"
@@ -797,12 +1165,35 @@ export function Launcher({ onSelectGame }: LauncherProps) {
 
       {/* Progress / Status / Error Banners */}
       {driveUploadProgress && (
-        <div class="mt-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-2 text-xs text-sky-200 flex items-center justify-between">
-          <span>
-            업로드 중: {driveUploadProgress.currentFile} (
-            {driveUploadProgress.uploaded + driveUploadProgress.skipped} /{" "}
-            {driveUploadProgress.total})
-          </span>
+        <div class="mt-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-200 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="truncate">
+              ☁️ 동기화 중: {driveUploadProgress.currentFile || "준비 중..."}
+            </span>
+            <span class="font-mono shrink-0">
+              {driveUploadProgress.uploaded + driveUploadProgress.skipped} /{" "}
+              {driveUploadProgress.total} (갱신 {driveUploadProgress.uploaded} ·
+              유지 {driveUploadProgress.skipped})
+            </span>
+          </div>
+          {driveUploadProgress.total > 0 && (
+            <div class="w-full h-1.5 rounded-full bg-sky-950 overflow-hidden">
+              <div
+                class="h-full bg-sky-400 transition-all duration-150"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round(
+                      ((driveUploadProgress.uploaded +
+                        driveUploadProgress.skipped) /
+                        driveUploadProgress.total) *
+                        100,
+                    ),
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
       {statusMessage && (
@@ -891,7 +1282,7 @@ export function Launcher({ onSelectGame }: LauncherProps) {
                 >
                   📂 로컬 ROM 폴더 선택하기
                 </button>
-              ) : (
+              ) : !isDriveConnected ? (
                 <button
                   type="button"
                   class="px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold"
@@ -899,6 +1290,27 @@ export function Launcher({ onSelectGame }: LauncherProps) {
                 >
                   ☁️ Google Drive 연결하기
                 </button>
+              ) : (
+                <>
+                  {hasLocalServer && (
+                    <button
+                      type="button"
+                      disabled={Boolean(driveUploadProgress)}
+                      class="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-white text-xs font-bold"
+                      onClick={handleDriveUploadLocalServer}
+                    >
+                      ⬆️ ~/games/mame 통째로 올리기
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={Boolean(driveUploadProgress)}
+                    class="px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white text-xs font-bold"
+                    onClick={handleDriveUploadFolder}
+                  >
+                    📁 로컬 폴더 통째로 올리기
+                  </button>
+                </>
               )}
               <button
                 type="button"

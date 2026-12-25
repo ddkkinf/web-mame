@@ -312,6 +312,59 @@ export function localMamePlugin(customGamesDir?: string): Plugin {
     return path.join(gamesDir, ".saves", safeRom, safeCore);
   }
 
+  function isIgnoredEntryName(name: string, isDir: boolean): boolean {
+    if (!name || name === "." || name === "..") return true;
+    const lower = name.toLowerCase();
+    if (lower === ".ds_store" || lower.startsWith("._") || lower.includes(".tmp.")) {
+      return true;
+    }
+    if (name.startsWith(".")) {
+      return !(isDir && lower === ".saves");
+    }
+    return false;
+  }
+
+  function collectSyncFilesRecursive(
+    dirAbsPath: string,
+    relPrefix = "",
+  ): Array<{ relPath: string; size: number; mtimeMs: number }> {
+    const out: Array<{ relPath: string; size: number; mtimeMs: number }> = [];
+    if (!fs.existsSync(dirAbsPath)) return out;
+    const entries = fs.readdirSync(dirAbsPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (isIgnoredEntryName(entry.name, entry.isDirectory())) continue;
+      const fullPath = path.join(dirAbsPath, entry.name);
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        out.push(...collectSyncFilesRecursive(fullPath, relPath));
+      } else if (entry.isFile()) {
+        const stat = fs.statSync(fullPath);
+        out.push({ relPath, size: stat.size, mtimeMs: stat.mtimeMs });
+      }
+    }
+    return out;
+  }
+
+  function resolveSafeSyncRelPath(relPath: string): string | null {
+    const cleaned = relPath.replace(/^\/+/, "");
+    if (!cleaned) return null;
+    const parts = cleaned.split("/");
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part || part === "." || part === ".." || part.includes("\\")) {
+        return null;
+      }
+      if (part.startsWith(".") && !(i === 0 && part.toLowerCase() === ".saves")) {
+        return null;
+      }
+    }
+    const abs = path.resolve(gamesDir, ...parts);
+    if (abs !== gamesDir && !abs.startsWith(gamesDir + path.sep)) {
+      return null;
+    }
+    return abs;
+  }
+
   async function handleMiddleware(
     req: IncomingMessage,
     res: ServerResponse,
@@ -354,6 +407,35 @@ export function localMamePlugin(customGamesDir?: string): Plugin {
           games,
           biosFiles,
         });
+        return;
+      }
+
+      // GET /api/local-mame/sync-tree
+      if (subPath === "/sync-tree" && req.method === "GET") {
+        ensureGamesDir();
+        const files = collectSyncFilesRecursive(gamesDir);
+        sendJson(res, 200, {
+          displayDir: formatDisplayPath(gamesDir),
+          folderName: path.basename(gamesDir),
+          files,
+        });
+        return;
+      }
+
+      // GET /api/local-mame/sync-raw?path=...
+      if (subPath === "/sync-raw" && req.method === "GET") {
+        const rel = parsedUrl.searchParams.get("path") || "";
+        const abs = resolveSafeSyncRelPath(rel);
+        if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+          sendJson(res, 404, { error: "File not found" });
+          return;
+        }
+        const stat = fs.statSync(abs);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/octet-stream");
+        res.setHeader("Content-Length", stat.size);
+        res.setHeader("Cache-Control", "no-store");
+        fs.createReadStream(abs).pipe(res);
         return;
       }
 
