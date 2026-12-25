@@ -308,6 +308,23 @@ export function clearCachedGoogleDriveSession(): void {
   persistDriveCatalog(null);
 }
 
+export async function deleteGoogleDriveGame(gameId: string): Promise<void> {
+  const ref = driveRomRefMap.get(gameId);
+  if (!ref) {
+    throw new Error("삭제할 Google Drive 파일 정보를 찾지 못했습니다. 새로고침 후 다시 시도해 주세요.");
+  }
+  await trashDriveFile(ref.file.id);
+  driveRomRefMap.delete(gameId);
+
+  if (cachedDriveSession) {
+    cachedDriveSession = {
+      ...cachedDriveSession,
+      games: cachedDriveSession.games.filter((g) => g.id !== gameId),
+    };
+    persistDriveCatalog(cachedDriveSession);
+  }
+}
+
 export async function connectGoogleDriveAccount(options?: {
   prompt?: "" | "consent" | "select_account";
 }): Promise<GoogleAuthSession> {

@@ -22,6 +22,7 @@ import {
   connectGoogleDriveAccount,
   createCustomZipLaunchSession,
   deduplicateGoogleDriveFiles,
+  deleteGoogleDriveGame,
   disconnectGoogleDriveAccount,
   ensureMirrorHandleReadable,
   ensureMirrorHandleWritable,
@@ -860,6 +861,28 @@ export function Launcher({ onSelectGame }: LauncherProps) {
     saveJsonRecord(CORE_OVERRIDES_KEY, next);
   };
 
+  const handleDeleteDriveGame = async (game: ArcadeGameConfig) => {
+    const ok = window.confirm(
+      `'${game.title}' (${game.romName}) 파일을 Google Drive 휴지통으로 이동할까요?`,
+    );
+    if (!ok) return;
+    setLoadError(null);
+    setStatusMessage(null);
+    try {
+      const ready = await ensureGoogleDriveReady();
+      if (!ready) return;
+      await deleteGoogleDriveGame(game.id);
+      setGames((prev) => prev.filter((g) => g.id !== game.id));
+      setStatusMessage(
+        `'${game.title}' (${game.romName})을(를) Google Drive 휴지통으로 삭제했습니다.`,
+      );
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Google Drive 게임 삭제 실패",
+      );
+    }
+  };
+
   const handleLaunchGame = (game: ArcadeGameConfig) => {
     const override = coreOverrides[game.id];
     const effectiveCore: ArcadeCoreId =
@@ -1554,13 +1577,25 @@ export function Launcher({ onSelectGame }: LauncherProps) {
                         ))}
                       </select>
 
-                      <button
-                        type="button"
-                        class="text-xs font-bold text-rose-400 hover:text-rose-300"
-                        onClick={() => handleLaunchGame(game)}
-                      >
-                        실행하기 →
-                      </button>
+                      <div class="flex items-center gap-2">
+                        {game.sourceType === "google-drive" && (
+                          <button
+                            type="button"
+                            class="px-1.5 py-1 rounded text-[11px] text-gray-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                            title="Google Drive에서 이 ROM 삭제 (휴지통 이동)"
+                            onClick={() => handleDeleteDriveGame(game)}
+                          >
+                            🗑️
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          class="text-xs font-bold text-rose-400 hover:text-rose-300"
+                          onClick={() => handleLaunchGame(game)}
+                        >
+                          실행하기 →
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>
