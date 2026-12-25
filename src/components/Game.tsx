@@ -256,16 +256,27 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     };
   }, [game, source, activeCore, refreshSlots, showToast]);
 
-  // Save SRAM automatically before leaving
+  // Save SRAM automatically before leaving (with short timeout so Exit never hangs)
   const handleExit = useCallback(async () => {
     if (isExitingRef.current) return;
     isExitingRef.current = true;
+    setShowMenu(false);
+    setIsPaused(false);
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => undefined);
+    }
     const inst = nostalgistRef.current;
     if (inst) {
       try {
-        const sram = await inst.saveSRAM();
+        const sram = await Promise.race([
+          inst.saveSRAM(),
+          new Promise<null>((r) => window.setTimeout(() => r(null), 1000)),
+        ]);
         if (sram && sram.size > 0) {
-          await source.saveSram(activeCore, sram);
+          await Promise.race([
+            source.saveSram(activeCore, sram),
+            new Promise<void>((r) => window.setTimeout(r, 2000)),
+          ]);
         }
       } catch {
         // Not all arcade cores produce SRAM
@@ -796,6 +807,36 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       {/* Navigation Sidebar (Landscape) / Top Bar (Portrait) */}
       <div class="game__header">
         <div class="game__header__nav">
+          {/* Exit to Launcher (Always visible first so it's never clipped on mobile) */}
+          <button
+            type="button"
+            class="game__header__item bg-rose-500/20 text-rose-300 hover:bg-rose-500/35 hover:text-white"
+            title="게임 종료 (목록으로 돌아가기)"
+            onClick={handleExit}
+          >
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+
+          {/* Pause / Resume (Always visible second) */}
+          <button
+            type="button"
+            class={`game__header__item ${isPaused ? "bg-amber-500 text-gray-950" : "bg-amber-500/15 text-amber-300 hover:bg-amber-500/30"}`}
+            title={isPaused ? "게임 재개 (P)" : "일시 정지 (P)"}
+            onClick={handleTogglePause}
+          >
+            {isPaused ? (
+              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+            ) : (
+              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+              </svg>
+            )}
+          </button>
+
           {/* Menu Toggle */}
           <button
             type="button"
@@ -855,24 +896,6 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
             </svg>
           </button>
 
-          {/* Pause */}
-          <button
-            type="button"
-            class={`game__header__item ${isPaused ? "text-amber-400" : ""}`}
-            title="일시 정지 / 재개 (P)"
-            onClick={handleTogglePause}
-          >
-            {isPaused ? (
-              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-                <path d="M8 5v14l11-7z" />
-              </svg>
-            ) : (
-              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-                <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
-              </svg>
-            )}
-          </button>
-
           {/* Keymap / Controls Settings */}
           <button
             type="button"
@@ -925,16 +948,6 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
           </button>
 
           {/* Exit to Launcher */}
-          <button
-            type="button"
-            class="game__header__item text-gray-300 hover:text-rose-400 ml-auto landscape:ml-0 landscape:mt-auto"
-            title="런처로 돌아가기 (NVRAM 자동 저장)"
-            onClick={handleExit}
-          >
-            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-            </svg>
-          </button>
         </div>
 
         {/* Slide-out Function Drawer */}
@@ -1195,6 +1208,43 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                   onClick={handleExit}
                 >
                   런처로 돌아가기
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Paused Overlay */}
+        {isPaused && !isLoading && !bootError && (
+          <div class="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+            <div class="w-full max-w-xs rounded-2xl border border-gray-700 bg-gray-900/95 p-5 shadow-2xl text-center space-y-3">
+              <div class="text-base font-extrabold text-amber-300">
+                ⏸ 일시 정지
+              </div>
+              <div class="text-xs text-gray-400 truncate">{game.title}</div>
+              <div class="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-gray-950 text-xs font-extrabold shadow"
+                  onClick={handleTogglePause}
+                >
+                  ▶ 계속하기
+                </button>
+                <button
+                  type="button"
+                  class="w-full py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-100 text-xs font-semibold"
+                  onClick={async () => {
+                    await handleSaveSlot(1);
+                  }}
+                >
+                  💾 슬롯 1 저장
+                </button>
+                <button
+                  type="button"
+                  class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 text-xs font-bold"
+                  onClick={handleExit}
+                >
+                  🚪 게임 종료 (목록으로)
                 </button>
               </div>
             </div>

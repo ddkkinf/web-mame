@@ -115,11 +115,16 @@
   }
 
   .game__header__nav {
-    @apply flex items-center gap-1 px-2 py-1 bg-gray-900 border-b border-gray-800 landscape:border-b-0 landscape:border-r landscape:border-gray-800 landscape:flex-col landscape:py-3 landscape:px-1;
+    @apply flex items-center gap-0.5 px-1.5 py-1 bg-gray-900 border-b border-gray-800 overflow-x-auto overflow-y-hidden landscape:border-b-0 landscape:border-r landscape:border-gray-800 landscape:flex-col landscape:py-1.5 landscape:px-1 landscape:overflow-y-auto landscape:overflow-x-hidden;
+    scrollbar-width: none;
+  }
+
+  .game__header__nav::-webkit-scrollbar {
+    display: none;
   }
 
   .game__header__item {
-    @apply block cursor-pointer fill-current text-white p-2 rounded hover:bg-white/15 active:bg-white/25 transition-colors;
+    @apply block shrink-0 cursor-pointer fill-current text-white p-1.5 sm:p-2 rounded hover:bg-white/15 active:bg-white/25 transition-colors;
   }
 
   .game__header__fns {
