@@ -187,6 +187,8 @@ interface PersistedDriveCatalog {
   scannedAt?: number;
   games: Array<Omit<ArcadeGameConfig, "coverImage">>;
   biosFiles: BiosFileInfo[];
+  romRefs?: Array<[string, DriveRomRef]>;
+  biosRefs?: Array<[string, DriveBiosRef]>;
 }
 
 function persistDriveCatalog(session: CachedGoogleDriveSession | null): void {
@@ -204,6 +206,8 @@ function persistDriveCatalog(session: CachedGoogleDriveSession | null): void {
       scannedAt: session.scannedAt ?? Date.now(),
       games: session.games.map(({ coverImage: _c, ...rest }) => rest),
       biosFiles: session.biosFiles,
+      romRefs: Array.from(driveRomRefMap.entries()),
+      biosRefs: Array.from(driveBiosFileMap.entries()),
     };
     window.localStorage.setItem(
       DRIVE_CATALOG_STORAGE_KEY,
@@ -231,19 +235,41 @@ export async function loadPersistedGoogleDriveCatalog(): Promise<CachedGoogleDri
       return null;
     }
 
-    const hydratedGames: ArcadeGameConfig[] = [];
-    for (const item of parsed.games) {
-      let coverImage: string | undefined;
-      const cachedCover = await getCachedDriveFile(`cover::${item.id}`);
-      if (cachedCover) {
-        coverImage = URL.createObjectURL(
-          new Blob([cachedCover.bytes as unknown as BlobPart], {
-            type: "image/png",
-          }),
-        );
+    if (Array.isArray(parsed.romRefs) && parsed.romRefs.length > 0) {
+      driveRomRefMap.clear();
+      for (const [id, ref] of parsed.romRefs) {
+        if (id && ref?.file?.id) {
+          driveRomRefMap.set(id, ref);
+        }
       }
-      hydratedGames.push({ ...item, coverImage });
     }
+    if (Array.isArray(parsed.biosRefs) && parsed.biosRefs.length > 0) {
+      driveBiosFileMap.clear();
+      for (const [key, ref] of parsed.biosRefs) {
+        if (key && ref?.file?.id) {
+          driveBiosFileMap.set(key, ref);
+        }
+      }
+    }
+
+    const hydratedGames = await Promise.all(
+      parsed.games.map(async (item) => {
+        let coverImage: string | undefined;
+        try {
+          const cachedCover = await getCachedDriveFile(`cover::${item.id}`);
+          if (cachedCover) {
+            coverImage = URL.createObjectURL(
+              new Blob([cachedCover.bytes as unknown as BlobPart], {
+                type: "image/png",
+              }),
+            );
+          }
+        } catch {
+          // Ignore individual cover cache errors
+        }
+        return { ...item, coverImage };
+      }),
+    );
 
     const session: CachedGoogleDriveSession = {
       rootFolderId: parsed.rootFolderId,
@@ -269,6 +295,7 @@ export function clearCachedGoogleDriveSession(): void {
   cachedDriveSession = null;
   driveRomRefMap.clear();
   driveBiosFileMap.clear();
+  persistDriveCatalog(null);
 }
 
 export async function connectGoogleDriveAccount(options?: {

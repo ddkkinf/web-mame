@@ -57,6 +57,7 @@ type StorageMode = "local" | "google-drive";
 
 const STORAGE_MODE_KEY = "web-mame-storage-mode";
 const CORE_OVERRIDES_KEY = "web-mame-core-overrides";
+const DRIVE_CACHE_FRESH_MS = 5 * 60 * 1000; // 5 minutes: skip auto-scan on load when cache is fresh
 
 function loadJsonRecord(key: string): Record<string, string> {
   if (typeof window === "undefined") return {};
@@ -133,6 +134,8 @@ export function Launcher({ onSelectGame }: LauncherProps) {
   const [isLoading, setIsLoading] = useState<boolean>(
     initialMode === "google-drive" ? false : !initialLocalSession,
   );
+  const [isBackgroundSyncing, setIsBackgroundSyncing] =
+    useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isStaticHost, setIsStaticHost] = useState<boolean>(false);
@@ -237,34 +240,50 @@ export function Launcher({ onSelectGame }: LauncherProps) {
     }
   }, []);
 
-  const loadGoogleDriveGames = useCallback(async () => {
-    setIsLoading(true);
-    setLoadError(null);
-    setStatusMessage(null);
-    try {
-      const scanned = await scanGoogleDriveGames();
-      if (!mountedRef.current) return;
-      setGames(scanned.games);
-      setBiosFiles(scanned.biosFiles);
-      setDisplayDir(scanned.displayDir);
-      setGoogleUser(scanned.user);
-      setIsDriveConnected(true);
-      if (scanned.deduplicatedCount && scanned.deduplicatedCount > 0) {
-        setStatusMessage(
-          `Google Drive 중복 파일 ${scanned.deduplicatedCount}개를 휴지통으로 자동 정리했습니다.`,
-        );
+  const loadGoogleDriveGames = useCallback(
+    async (options?: { background?: boolean }) => {
+      const background = Boolean(options?.background);
+      if (background) {
+        setIsBackgroundSyncing(true);
+      } else {
+        setIsLoading(true);
+        setStatusMessage(null);
       }
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setLoadError(
-        err instanceof Error
-          ? err.message
-          : "Google Drive 폴더를 스캔하는 중 오류가 발생했습니다.",
-      );
-    } finally {
-      if (mountedRef.current) setIsLoading(false);
-    }
-  }, []);
+      setLoadError(null);
+      try {
+        const scanned = await scanGoogleDriveGames();
+        if (!mountedRef.current) return;
+        setGames(scanned.games);
+        setBiosFiles(scanned.biosFiles);
+        setDisplayDir(scanned.displayDir);
+        setGoogleUser(scanned.user);
+        setIsDriveConnected(true);
+        if (scanned.deduplicatedCount && scanned.deduplicatedCount > 0) {
+          setStatusMessage(
+            `Google Drive 중복 파일 ${scanned.deduplicatedCount}개를 휴지통으로 자동 정리했습니다.`,
+          );
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (!background) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : "Google Drive 폴더를 스캔하는 중 오류가 발생했습니다.",
+          );
+        }
+      } finally {
+        if (mountedRef.current) {
+          if (background) {
+            setIsBackgroundSyncing(false);
+          } else {
+            setIsLoading(false);
+          }
+        }
+      }
+    },
+    [],
+  );
 
   const loadLocalGames = useCallback(async () => {
     if (activeRootHandle) {
@@ -362,20 +381,33 @@ export function Launcher({ onSelectGame }: LauncherProps) {
 
       loadPersistedGoogleDriveCatalog().then(async (persisted) => {
         if (!active) return;
+        const hasCachedGames = Boolean(persisted && persisted.games.length > 0);
+        const isCacheFresh = Boolean(
+          hasCachedGames &&
+            persisted?.scannedAt &&
+            Date.now() - persisted.scannedAt < DRIVE_CACHE_FRESH_MS,
+        );
+
         if (persisted) {
           setGames(persisted.games);
           setBiosFiles(persisted.biosFiles);
           setDisplayDir(persisted.displayDir);
           setGoogleUser(persisted.user);
+          setIsLoading(false);
         }
+
         if (getGoogleAuthSession()) {
-          await loadGoogleDriveGames();
+          if (!isCacheFresh) {
+            await loadGoogleDriveGames({ background: hasCachedGames });
+          }
         } else if (getLastSignedInGoogleUser()) {
           const reconnected = await trySilentGoogleReconnect();
           if (active && reconnected) {
             setGoogleUser(reconnected.user);
             setIsDriveConnected(true);
-            await loadGoogleDriveGames();
+            if (!isCacheFresh) {
+              await loadGoogleDriveGames({ background: hasCachedGames });
+            }
           }
         }
       });
@@ -1046,6 +1078,11 @@ export function Launcher({ onSelectGame }: LauncherProps) {
           <span class="px-2 py-0.5 rounded-full bg-gray-800 text-[11px] font-mono text-gray-300">
             게임 {games.length}개
           </span>
+          {isBackgroundSyncing && (
+            <span class="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-[11px] text-sky-300 animate-pulse">
+              ↻ 백그라운드 동기화 중...
+            </span>
+          )}
           {biosFiles.length > 0 ? (
             <span
               class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-mono text-emerald-300"
@@ -1198,10 +1235,13 @@ export function Launcher({ onSelectGame }: LauncherProps) {
                     ))}
                   <button
                     type="button"
-                    class="launcher-btn-secondary"
-                    onClick={() => loadGoogleDriveGames()}
+                    disabled={isBackgroundSyncing || isLoading}
+                    class="launcher-btn-secondary disabled:opacity-50"
+                    onClick={() =>
+                      loadGoogleDriveGames({ background: games.length > 0 })
+                    }
                   >
-                    ↻ 새로고침
+                    {isBackgroundSyncing ? "↻ 동기화 중..." : "↻ 새로고침"}
                   </button>
                   <button
                     type="button"
