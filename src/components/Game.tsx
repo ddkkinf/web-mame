@@ -1048,6 +1048,14 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     [mapGameButton],
   );
 
+  const handleTouchTurboDown = useCallback(() => {
+    turboHoldSourcesRef.current.add("touch:turbo");
+  }, []);
+
+  const handleTouchTurboUp = useCallback(() => {
+    turboHoldSourcesRef.current.delete("touch:turbo");
+  }, []);
+
   const handleRunCheatMacro = useCallback(
     async (cheat: ArcadeCheatEntry) => {
       const inst = nostalgistRef.current;
@@ -2244,6 +2252,9 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
           <ArcadeTouchControls
             onButtonDown={handleTouchDown}
             onButtonUp={handleTouchUp}
+            onTurboDown={handleTouchTurboDown}
+            onTurboUp={handleTouchTurboUp}
+            cssRotated={cssRotated}
           />
         )}
 
