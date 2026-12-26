@@ -276,6 +276,7 @@ export async function loadPersistedGoogleDriveCatalog(): Promise<CachedGoogleDri
         return {
           ...item,
           core: known?.defaultCore ?? item.core,
+          vertical: known?.vertical ?? item.vertical,
           coverImage: coverImage || getDefaultArcadeSnapUrl(item.romName),
         };
       }),

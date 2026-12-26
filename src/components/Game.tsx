@@ -87,12 +87,20 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     null,
   );
   const [showKeyHintBar, setShowKeyHintBar] = useState(true);
+  const [hideChrome, setHideChrome] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [isSavingBeforeExit, setIsSavingBeforeExit] = useState(false);
   const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
     detectTouchPrimaryDevice(),
   );
   const [connectedGamepadName, setConnectedGamepadName] = useState<
     string | null
   >(null);
+  const isVerticalGame = useMemo(
+    () => Boolean(game.vertical ?? lookupKnownArcadeRom(game.romName)?.vertical),
+    [game.romName, game.vertical],
+  );
+  const targetOrientation = isVerticalGame ? "portrait" : "landscape";
   const gameCheats = useMemo(
     () => lookupArcadeCheats(game.romShortName),
     [game.romShortName],
@@ -132,6 +140,8 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const nostalgistRef = useRef<Nostalgist | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const isExitingRef = useRef(false);
+  const pendingFullscreenRef = useRef(false);
+  const wasPausedBeforeExitModalRef = useRef(false);
   const heldButtonsRef = useRef<Map<string, { button: ArcadeButtonId; player: 1 | 2 }>>(
     new Map(),
   );
@@ -265,12 +275,54 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     };
   }, [game, source, activeCore, refreshSlots, showToast]);
 
+  const lockGameOrientation = useCallback(async () => {
+    try {
+      const orientation = window.screen?.orientation as
+        | (ScreenOrientation & { lock?: (o: string) => Promise<void> })
+        | undefined;
+      if (orientation && typeof orientation.lock === "function") {
+        await orientation.lock(targetOrientation);
+      }
+    } catch {
+      // Orientation lock requires fullscreen/PWA on some mobile browsers
+    }
+  }, [targetOrientation]);
+
+  const unlockGameOrientation = useCallback(() => {
+    try {
+      const orientation = window.screen?.orientation as
+        | (ScreenOrientation & { unlock?: () => void })
+        | undefined;
+      orientation?.unlock?.();
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const requestMaximizeScreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      }
+      pendingFullscreenRef.current = false;
+      await lockGameOrientation();
+      return true;
+    } catch {
+      pendingFullscreenRef.current = true;
+      await lockGameOrientation();
+      return false;
+    }
+  }, [lockGameOrientation]);
+
   // Save SRAM automatically before leaving (with short timeout so Exit never hangs)
-  const handleExit = useCallback(async () => {
+  const performExit = useCallback(async () => {
     if (isExitingRef.current) return;
     isExitingRef.current = true;
+    setShowExitConfirm(false);
+    setIsSavingBeforeExit(false);
     setShowMenu(false);
     setIsPaused(false);
+    unlockGameOrientation();
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => undefined);
     }
@@ -299,28 +351,100 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     }
     source.dispose?.();
     onExit();
-  }, [activeCore, onExit, source]);
+  }, [activeCore, onExit, source, unlockGameOrientation]);
 
-  // Fullscreen listener
+  const handleRequestExit = useCallback(() => {
+    if (isExitingRef.current) return;
+    // If still loading or failed to boot, exit immediately without prompting to save
+    if (isLoading || bootError || !nostalgistRef.current) {
+      performExit();
+      return;
+    }
+    wasPausedBeforeExitModalRef.current = isPaused;
+    if (!isPaused) {
+      try {
+        nostalgistRef.current.pause();
+      } catch {
+        // ignore
+      }
+      setIsPaused(true);
+    }
+    setShowMenu(false);
+    setShowExitConfirm(true);
+  }, [bootError, isLoading, isPaused, performExit]);
+
+  const handleCancelExit = useCallback(() => {
+    if (isSavingBeforeExit) return;
+    setShowExitConfirm(false);
+    if (!wasPausedBeforeExitModalRef.current && nostalgistRef.current) {
+      try {
+        nostalgistRef.current.resume();
+      } catch {
+        // ignore
+      }
+      setIsPaused(false);
+    }
+  }, [isSavingBeforeExit]);
+
+  const handleSaveAndExit = useCallback(async () => {
+    if (isSavingBeforeExit || isExitingRef.current) return;
+    const inst = nostalgistRef.current;
+    if (!inst) {
+      performExit();
+      return;
+    }
+    setIsSavingBeforeExit(true);
+    try {
+      const result = await Promise.race([
+        inst.saveState(),
+        new Promise<null>((r) => window.setTimeout(() => r(null), 4000)),
+      ]);
+      if (result) {
+        await Promise.race([
+          source.saveSaveState(activeCore, 1, result.state, result.thumbnail),
+          new Promise<void>((r) => window.setTimeout(r, 4000)),
+        ]);
+      }
+    } catch (err) {
+      console.warn("[web-mame] save before exit failed:", err);
+    }
+    await performExit();
+  }, [activeCore, isSavingBeforeExit, performExit, source]);
+
+  // Lock screen orientation based on game type (portrait for vertical shmups, landscape for horizontal games)
+  useEffect(() => {
+    lockGameOrientation();
+    return () => {
+      unlockGameOrientation();
+    };
+  }, [lockGameOrientation, unlockGameOrientation]);
+
+  // Fullscreen listener (re-apply orientation lock right after entering fullscreen for Android Chrome)
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (active) {
+        pendingFullscreenRef.current = false;
+        lockGameOrientation();
+      }
     };
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
-  }, []);
+  }, [lockGameOrientation]);
 
   const toggleFullscreen = useCallback(async () => {
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
+        await lockGameOrientation();
       } else {
         await document.exitFullscreen();
       }
     } catch {
       showToast("전체 화면 전환이 차단되었습니다.");
     }
-  }, [showToast]);
+  }, [lockGameOrientation, showToast]);
 
   const handleInsertCoin = useCallback(
     (player: 1 | 2 = 1) => {
@@ -531,6 +655,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         bootError ||
         isPaused ||
         showControlsModal ||
+        showExitConfirm ||
         turboHoldSourcesRef.current.size === 0
       ) {
         releaseTurbo();
@@ -554,6 +679,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         bootError ||
         isPaused ||
         showControlsModal ||
+        showExitConfirm ||
         spinHoldSourcesRef.current.size === 0
       ) {
         releaseSpin();
@@ -583,7 +709,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       releaseTurbo();
       releaseSpin();
     };
-  }, [bootError, isLoading, isPaused, mapGameButton, showControlsModal]);
+  }, [bootError, isLoading, isPaused, mapGameButton, showControlsModal, showExitConfirm]);
 
   // Live-remappable physical-code keyboard router (immune to Korean IME, zero restart on rebind!)
   useEffect(() => {
@@ -609,6 +735,16 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Exit confirmation modal intercepts Escape
+      if (showExitConfirm) {
+        if (e.code === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          handleCancelExit();
+        }
+        return;
+      }
+
       // Interactive key rebinding inside the Controls Modal
       if (showControlsModal) {
         e.preventDefault();
@@ -712,7 +848,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (showControlsModal) {
+      if (showControlsModal || showExitConfirm) {
         e.stopImmediatePropagation();
         return;
       }
@@ -748,6 +884,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   }, [
     applyKeyConfig,
     codeLookup,
+    handleCancelExit,
     handleLoadSlot,
     handleSaveSlot,
     handleTogglePause,
@@ -755,6 +892,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     mapGameButton,
     rebindingAction,
     showControlsModal,
+    showExitConfirm,
   ]);
 
   const handleTouchDown = useCallback(
@@ -853,13 +991,22 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       setConnectedGamepadName(nextId);
 
       if (nextId) {
-        // Auto-hide virtual touch pad when a physical controller (e.g. Razer Kishi) is active
+        // Auto-hide unnecessary overlays/toolbars and maximize screen when a gamepad is detected
         setShowTouchPad(false);
+        setShowKeyHintBar(false);
+        setShowCheatPanel(false);
+        setShowMenu(false);
+        setHideChrome(true);
+        requestMaximizeScreen();
         if (notify) {
-          showToast("🎮 물리 게임패드 연결됨 (가상 패드 자동 숨김)");
+          showToast(
+            `🎮 게임패드 인식됨 — 불필요한 창 숨김 · 화면 최대화 (${isVerticalGame ? "세로 고정" : "가로 고정"})`,
+          );
         }
       } else {
         releaseAllGamepadButtons();
+        setHideChrome(false);
+        pendingFullscreenRef.current = false;
         if (detectTouchPrimaryDevice()) {
           setShowTouchPad(true);
         }
@@ -892,7 +1039,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       }
 
       const inst = nostalgistRef.current;
-      if (!gp || !inst || isLoading || bootError || showControlsModal) {
+      if (!gp || !inst || isLoading || bootError || showControlsModal || showExitConfirm) {
         if (prevPressed.size > 0) {
           releaseAllGamepadButtons();
         }
@@ -927,7 +1074,8 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       }
 
       // Action buttons (Xbox / Razer Kishi / Backbone / PlayStation standard layout)
-      // A (bottom) -> Btn 1 (b), B (right) -> Btn 2 (a), X (left) -> Btn 3 (y), Y (top) -> Btn 4 (x)
+      // X (left, idx 2) -> Btn 1 (b / 공격), A (bottom, idx 0) -> Btn 2 (a / 점프)
+      // Y (top, idx 3) -> Btn 3 (y), B (right, idx 1) -> Btn 4 (x)
       // LB -> Btn 5 (l), RB -> Btn 6 (r), View/Select -> Coin (select), Menu/Start -> 1P (start)
       // R2 (RT, idx 7) -> Dedicated Turbo Fire (연타), L2 (LT, idx 6) -> Dedicated 360° Lever Spin (레버 돌리기)
       const r2Pressed = isBtnPressed(gp, 7);
@@ -948,16 +1096,16 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         setIsSpinActive(spinHoldSourcesRef.current.size > 0);
       }
 
-      const btn0Pressed = isBtnPressed(gp, 0);
-      if (btn0Pressed && turboModeRef.current) {
+      const btnXPressed = isBtnPressed(gp, 2);
+      if (btnXPressed && turboModeRef.current) {
         turboHoldSourcesRef.current.add("gamepad:b");
       } else {
         turboHoldSourcesRef.current.delete("gamepad:b");
-        if (btn0Pressed) nextPressed.add("b");
+        if (btnXPressed) nextPressed.add("b");
       }
-      if (isBtnPressed(gp, 1)) nextPressed.add("a");
-      if (isBtnPressed(gp, 2)) nextPressed.add("y");
-      if (isBtnPressed(gp, 3)) nextPressed.add("x");
+      if (isBtnPressed(gp, 0)) nextPressed.add("a");
+      if (isBtnPressed(gp, 3)) nextPressed.add("y");
+      if (isBtnPressed(gp, 1)) nextPressed.add("x");
       if (isBtnPressed(gp, 4)) nextPressed.add("l");
       if (isBtnPressed(gp, 5)) nextPressed.add("r");
       if (isBtnPressed(gp, 8)) nextPressed.add("select");
@@ -990,13 +1138,25 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       window.removeEventListener("gamepaddisconnected", onGamepadDisconnected);
       releaseAllGamepadButtons();
     };
-  }, [bootError, isLoading, mapGameButton, showControlsModal, showToast]);
+  }, [
+    bootError,
+    isLoading,
+    isVerticalGame,
+    mapGameButton,
+    requestMaximizeScreen,
+    showControlsModal,
+    showExitConfirm,
+    showToast,
+  ]);
 
   const slotMap = new Map(slots.map((s) => [s.slot, s]));
 
   return (
-    <div class="game">
-      {/* Navigation Sidebar (Landscape) / Top Bar (Portrait) */}
+    <div
+      class={`game ${isVerticalGame ? "game--vertical" : "game--horizontal"} ${hideChrome ? "game--immersive" : ""}`}
+    >
+      {/* Navigation Sidebar (Landscape) / Top Bar (Portrait) — hidden in gamepad immersive mode */}
+      {(!hideChrome || isLoading || Boolean(bootError)) && (
       <div class="game__header">
         <div class="game__header__nav">
           {/* Exit to Launcher (Always visible first so it's never clipped on mobile) */}
@@ -1004,7 +1164,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
             type="button"
             class="game__header__item bg-rose-500/20 text-rose-300 hover:bg-rose-500/35 hover:text-white"
             title="게임 종료 (목록으로 돌아가기)"
-            onClick={handleExit}
+            onClick={handleRequestExit}
           >
             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -1369,6 +1529,20 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               </button>
               <button
                 type="button"
+                class="game__header__fns__item"
+                onClick={() => {
+                  setShowMenu(false);
+                  setHideChrome(true);
+                  setShowKeyHintBar(false);
+                  setShowCheatPanel(false);
+                  requestMaximizeScreen();
+                }}
+              >
+                <span>🖥️</span>
+                <span>화면 최대화 (툴바 숨김 · {isVerticalGame ? "세로 고정" : "가로 고정"})</span>
+              </button>
+              <button
+                type="button"
                 class="game__header__fns__item text-amber-300"
                 onClick={handleRestart}
               >
@@ -1378,7 +1552,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               <button
                 type="button"
                 class="game__header__fns__item text-rose-300"
-                onClick={handleExit}
+                onClick={handleRequestExit}
               >
                 <span>🚪</span>
                 <span>런처로 돌아가기</span>
@@ -1387,16 +1561,48 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
           </div>
         )}
       </div>
+      )}
 
       {/* Main Arcade Screen */}
       <div
         class={`game__screen ${fillScreen ? "game__screen--fill" : ""}`}
         onClick={() => {
           if (showMenu) setShowMenu(false);
+          if (pendingFullscreenRef.current) {
+            requestMaximizeScreen();
+          }
           nostalgistRef.current?.getCanvas()?.focus();
         }}
       >
         <div ref={canvasHostRef} class="arcade-canvas-host" />
+
+        {/* Subtle floating restore button when toolbar is auto-hidden (e.g. gamepad immersive mode) */}
+        {hideChrome && !isLoading && !bootError && !showExitConfirm && (
+          <div class="absolute top-2 left-2 z-30 flex items-center gap-1.5 opacity-35 hover:opacity-100 active:opacity-100 transition-opacity">
+            <button
+              type="button"
+              class="px-2.5 py-1.5 rounded-full bg-gray-900/85 border border-gray-700/80 text-gray-100 text-[11px] font-bold shadow-lg backdrop-blur-sm"
+              title="툴바 / 메뉴 표시"
+              onClick={(e) => {
+                e.stopPropagation();
+                setHideChrome(false);
+              }}
+            >
+              ☰ 메뉴
+            </button>
+            <button
+              type="button"
+              class="px-2.5 py-1.5 rounded-full bg-rose-600/80 border border-rose-400/60 text-white text-[11px] font-bold shadow-lg backdrop-blur-sm"
+              title="게임 종료"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleRequestExit();
+              }}
+            >
+              ✕ 종료
+            </button>
+          </div>
+        )}
 
         {/* Subtle CRT Scanlines Overlay */}
         {crtEnabled && !isLoading && !bootError && (
@@ -1446,7 +1652,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 <button
                   type="button"
                   class="px-4 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold"
-                  onClick={handleExit}
+                  onClick={performExit}
                 >
                   런처로 돌아가기
                 </button>
@@ -1456,7 +1662,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         )}
 
         {/* Paused Overlay */}
-        {isPaused && !isLoading && !bootError && (
+        {isPaused && !isLoading && !bootError && !showExitConfirm && (
           <div class="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
             <div class="w-full max-w-xs rounded-2xl border border-gray-700 bg-gray-900/95 p-5 shadow-2xl text-center space-y-3">
               <div class="text-base font-extrabold text-amber-300">
@@ -1483,9 +1689,59 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 <button
                   type="button"
                   class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 text-xs font-bold"
-                  onClick={handleExit}
+                  onClick={handleRequestExit}
                 >
                   🚪 게임 종료 (목록으로)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Exit Confirmation Modal (Ask whether to save before exiting) */}
+        {showExitConfirm && (
+          <div
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+            onClick={handleCancelExit}
+          >
+            <div
+              class="w-full max-w-xs rounded-2xl border border-gray-700 bg-gray-900/95 p-5 shadow-2xl text-center space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div class="text-base font-extrabold text-gray-100">
+                🚪 게임을 종료할까요?
+              </div>
+              <div class="text-xs text-gray-400 leading-relaxed">
+                <span class="font-semibold text-gray-200">{game.title}</span>
+                <br />
+                종료하기 전에 현재 진행 상태를 슬롯 1에 저장할까요?
+              </div>
+              <div class="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSavingBeforeExit}
+                  class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-gray-950 text-xs font-extrabold shadow"
+                  onClick={handleSaveAndExit}
+                >
+                  {isSavingBeforeExit
+                    ? "💾 저장 중..."
+                    : "💾 저장 후 종료 (슬롯 1)"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingBeforeExit}
+                  class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-50 text-rose-200 text-xs font-bold"
+                  onClick={performExit}
+                >
+                  🚪 저장하지 않고 종료
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingBeforeExit}
+                  class="w-full py-2 rounded-xl bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-gray-200 text-xs font-semibold"
+                  onClick={handleCancelExit}
+                >
+                  취소 (계속 플레이)
                 </button>
               </div>
             </div>
@@ -1761,7 +2017,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                   )}
                 </div>
                 <div class="text-[11px] text-gray-400">
-                  이동: 십자키 / 좌측 스틱 · 버튼 1~4: <kbd class="kbd">A</kbd> <kbd class="kbd">B</kbd> <kbd class="kbd">X</kbd> <kbd class="kbd">Y</kbd> · 버튼 5~6: <kbd class="kbd">L1</kbd> <kbd class="kbd">R1</kbd> · 코인: <kbd class="kbd">Select</kbd> · 시작: <kbd class="kbd">Start</kbd><br />
+                  이동: 십자키 / 좌측 스틱 · 버튼 1~4: <kbd class="kbd">X</kbd> <kbd class="kbd">A</kbd> <kbd class="kbd">Y</kbd> <kbd class="kbd">B</kbd> · 버튼 5~6: <kbd class="kbd">L1</kbd> <kbd class="kbd">R1</kbd> · 코인: <kbd class="kbd">Select</kbd> · 시작: <kbd class="kbd">Start</kbd><br />
                   <span class="text-amber-300">⚡ 연타: <kbd class="kbd">R2</kbd> 홀드</span> · <span class="text-sky-300">🌀 레버 돌리기: <kbd class="kbd">L2</kbd> 홀드</span>
                 </div>
               </div>

@@ -1375,7 +1375,7 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     releaseYear: 1987,
     developer: "Taito",
     genre: "횡스크롤 액션",
-    defaultCore: "fbneo",
+    defaultCore: "mame2003_plus",
   },
   yamyam: {
     title: "얌얌 (Yam! Yam!?)",
@@ -1383,7 +1383,7 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     releaseYear: 1990,
     developer: "Dooyong",
     genre: "고정화면 액션",
-    defaultCore: "fbneo",
+    defaultCore: "mame2003_plus",
   },
   hharry: {
     title: "망치 보이 (해머링 해리)",
@@ -1399,15 +1399,15 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     releaseYear: 1989,
     developer: "Capcom",
     genre: "횡스크롤 액션",
-    defaultCore: "fbneo",
+    defaultCore: "mame2003_plus",
   },
   drgpunch: {
     title: "드래곤 펀치",
     originalTitle: "Dragon Punch",
-    releaseYear: 1987,
-    developer: "Taito / SunA",
-    genre: "대전 액션",
-    defaultCore: "fbneo",
+    releaseYear: 1989,
+    developer: "Dynax",
+    genre: "퍼즐",
+    defaultCore: "mame2003_plus",
   },
   logicpr2: {
     title: "로직 프로 2 (네모네모 로직)",
