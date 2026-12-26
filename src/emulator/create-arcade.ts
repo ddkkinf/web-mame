@@ -1,11 +1,16 @@
 import { Nostalgist } from "nostalgist";
 import type { ArcadeCoreId } from "../config/arcade-db";
+import {
+  VIDEO_QUALITY_PRESET_MAP,
+  type VideoQualityPresetId,
+} from "../config/video-presets";
 import type { ArcadeRuntimeSource, LoadProgress } from "../sources";
 
 export interface LaunchArcadeOptions {
   canvas: HTMLCanvasElement;
   core: ArcadeCoreId;
   source: ArcadeRuntimeSource;
+  videoPreset?: VideoQualityPresetId;
   onProgress?: (progress: LoadProgress) => void;
   onCoreError?: (message: string) => void;
 }
@@ -98,7 +103,16 @@ function ensureEmscriptenDir(FS: any, dirPath: string): void {
 export async function launchArcadeEmulator(
   options: LaunchArcadeOptions,
 ): Promise<Nostalgist> {
-  const { canvas, core, source, onProgress, onCoreError } = options;
+  const {
+    canvas,
+    core,
+    source,
+    videoPreset = "xbrz",
+    onProgress,
+    onCoreError,
+  } = options;
+  const quality =
+    VIDEO_QUALITY_PRESET_MAP[videoPreset] ?? VIDEO_QUALITY_PRESET_MAP.xbrz;
 
   const romFile = await source.loadRomFile(onProgress);
   const biosFiles = await source.loadBiosFiles(onProgress);
@@ -129,6 +143,7 @@ export async function launchArcadeEmulator(
   const nostalgist = await Nostalgist.launch({
     element: canvas,
     core,
+    shader: quality.shader,
     // IMPORTANT: Nostalgist treats bare File instances as Blob and renames them to data1.zip!
     // Passing { fileName, fileContent } preserves exact MAME/FBNeo ROM & BIOS filenames.
     rom: [toNamedFile(romFile), ...extraBios.map(toNamedFile)],
@@ -136,6 +151,7 @@ export async function launchArcadeEmulator(
     sram: sramBlob ?? undefined,
     cache: {
       core: true,
+      shader: true,
     },
     size: "auto",
     style: {
@@ -156,7 +172,11 @@ export async function launchArcadeEmulator(
         onCoreError?.(msg);
       }
     },
-    retroarchConfig: ARCADE_RETROARCH_CONFIG,
+    retroarchConfig: {
+      ...ARCADE_RETROARCH_CONFIG,
+      video_smooth: quality.smooth,
+      video_shader_enable: Boolean(quality.shader),
+    },
     retroarchCoreConfig: ARCADE_CORE_OPTIONS[core] || {},
     beforeLaunch: async (instance) => {
       onProgress?.({

@@ -23,6 +23,13 @@ import {
   loadKeyConfig,
   saveKeyConfig,
 } from "../config/keymap";
+import {
+  VIDEO_QUALITY_PRESETS,
+  VIDEO_QUALITY_PRESET_MAP,
+  VideoQualityPresetId,
+  loadVideoQualityPreset,
+  saveVideoQualityPreset,
+} from "../config/video-presets";
 import { launchArcadeEmulator } from "../emulator/create-arcade";
 import type {
   ArcadeGameConfig,
@@ -84,7 +91,10 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const [bootError, setBootError] = useState<string | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [crtEnabled, setCrtEnabled] = useState(true);
+  const [crtEnabled, setCrtEnabled] = useState(false);
+  const [videoPreset, setVideoPreset] = useState<VideoQualityPresetId>(() =>
+    loadVideoQualityPreset(),
+  );
   const [fillScreen, setFillScreen] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showControlsModal, setShowControlsModal] = useState(false);
@@ -160,6 +170,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const isExitingRef = useRef(false);
   const pendingFullscreenRef = useRef(false);
   const wasPausedBeforeExitModalRef = useRef(false);
+  const pendingStateRestoreRef = useRef<Blob | null>(null);
   const heldButtonsRef = useRef<Map<string, { button: ArcadeButtonId; player: 1 | 2 }>>(
     new Map(),
   );
@@ -235,6 +246,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       canvas,
       core: activeCore,
       source,
+      videoPreset,
       onProgress,
       onCoreError: (msg) => {
         if (cancelled) return;
@@ -243,7 +255,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         );
       },
     })
-      .then((instance) => {
+      .then(async (instance) => {
         if (cancelled) {
           try {
             instance.exit({ removeCanvas: true });
@@ -253,15 +265,32 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
           return;
         }
         nostalgistRef.current = instance;
+
+        // If user switched video shader/quality mid-game, restore seamless snapshot
+        const pendingSnapshot = pendingStateRestoreRef.current;
+        pendingStateRestoreRef.current = null;
+        if (pendingSnapshot) {
+          try {
+            await instance.loadState(pendingSnapshot);
+          } catch {
+            // Ignore if core state restore fails
+          }
+        }
+
         setIsLoading(false);
         canvas.focus();
+        const presetInfo = VIDEO_QUALITY_PRESET_MAP[videoPreset];
+        if (pendingSnapshot) {
+          showToast(`🎨 화질 변경 완료: ${presetInfo.label}`, 2200);
+          return;
+        }
         const currentKeys = loadKeyConfig();
         const b = currentKeys.bindings;
         const moveHint = currentKeys.allowArrowFallback
           ? `${formatKeyCode(b.up)}${formatKeyCode(b.left)}${formatKeyCode(b.down)}${formatKeyCode(b.right)}/방향키`
           : `${formatKeyCode(b.up)}${formatKeyCode(b.left)}${formatKeyCode(b.down)}${formatKeyCode(b.right)}`;
         showToast(
-          `${game.title} (${ARCADE_CORE_MAP[activeCore].shortLabel})\n이동: ${moveHint} · 공격/점프: ${formatKeyCode(b.b)} / ${formatKeyCode(b.a)} · 코인: ${formatKeyCode(b.select)} · 시작: ${formatKeyCode(b.start)}`,
+          `${game.title} (${ARCADE_CORE_MAP[activeCore].shortLabel} · ${presetInfo.shortLabel})\n이동: ${moveHint} · 공격/점프: ${formatKeyCode(b.b)} / ${formatKeyCode(b.a)} · 코인: ${formatKeyCode(b.select)} · 시작: ${formatKeyCode(b.start)}`,
           3800,
         );
       })
@@ -291,7 +320,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         host.innerHTML = "";
       }
     };
-  }, [game, source, activeCore, refreshSlots, showToast]);
+  }, [game, source, activeCore, videoPreset, refreshSlots, showToast]);
 
   const lockGameOrientation = useCallback(async () => {
     return lockScreenOrientation(targetOrientation);
@@ -627,11 +656,37 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const handleSwitchCore = useCallback(
     (nextCore: ArcadeCoreId) => {
       if (nextCore === activeCore) return;
+      pendingStateRestoreRef.current = null;
       setShowMenu(false);
       setActiveCore(nextCore);
       onCoreChanged?.(nextCore);
     },
     [activeCore, onCoreChanged],
+  );
+
+  const handleSelectVideoPreset = useCallback(
+    async (nextPreset: VideoQualityPresetId) => {
+      if (nextPreset === videoPreset) return;
+      saveVideoQualityPreset(nextPreset);
+      setShowMenu(false);
+      const inst = nostalgistRef.current;
+      if (inst && !isLoading && !bootError) {
+        try {
+          const snap = await Promise.race([
+            inst.saveState(),
+            new Promise<null>((r) => window.setTimeout(() => r(null), 1500)),
+          ]);
+          if (snap?.state) {
+            pendingStateRestoreRef.current = snap.state;
+          }
+        } catch {
+          pendingStateRestoreRef.current = null;
+        }
+      }
+      setIsPaused(false);
+      setVideoPreset(nextPreset);
+    },
+    [bootError, isLoading, videoPreset],
   );
 
   // Turbo Fire (연타) & 360° Lever Spin (레버 돌리기) engine
@@ -1491,6 +1546,30 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               </div>
             </div>
 
+            {/* Video Quality / Shader Presets */}
+            <div class="px-3 py-2.5 border-b border-gray-700/80">
+              <div class="text-[11px] font-semibold text-gray-400 mb-1.5">
+                화질 / 셰이더 필터
+              </div>
+              <div class="grid grid-cols-2 gap-1">
+                {VIDEO_QUALITY_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.description}
+                    class={`px-2 py-1.5 rounded text-[11px] font-medium text-left border transition-colors ${
+                      videoPreset === preset.id
+                        ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                        : "border-gray-700 bg-gray-900/70 text-gray-300 hover:bg-gray-700/70"
+                    }`}
+                    onClick={() => handleSelectVideoPreset(preset.id)}
+                  >
+                    {preset.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Core Switcher */}
             <div class="px-3 py-2.5 border-b border-gray-700/80">
               <div class="text-[11px] font-semibold text-gray-400 mb-1.5">
@@ -1629,7 +1708,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
       {/* Main Arcade Screen */}
       <div
-        class={`game__screen ${fillScreen ? "game__screen--fill" : ""}`}
+        class={`game__screen ${fillScreen ? "game__screen--fill" : ""} ${VIDEO_QUALITY_PRESET_MAP[videoPreset].pixelatedCanvas ? "game__screen--pixelated" : ""}`}
         onClick={() => {
           if (showMenu) setShowMenu(false);
           if (pendingFullscreenRef.current) {
@@ -1760,6 +1839,28 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 ⏸ 일시 정지
               </div>
               <div class="text-xs text-gray-400 truncate">{game.title}</div>
+              <div class="rounded-xl border border-gray-800 bg-gray-950/80 p-2 text-left">
+                <div class="text-[10px] font-semibold text-gray-400 mb-1.5 px-0.5">
+                  🎨 화질 필터 ({VIDEO_QUALITY_PRESET_MAP[videoPreset].shortLabel})
+                </div>
+                <div class="grid grid-cols-3 gap-1">
+                  {VIDEO_QUALITY_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={isSavingBeforeExit}
+                      class={`px-1.5 py-1 rounded-lg text-[10px] font-bold border transition-colors truncate ${
+                        videoPreset === preset.id
+                          ? "border-amber-400 bg-amber-500/25 text-amber-200"
+                          : "border-gray-800 bg-gray-900 text-gray-300 hover:bg-gray-800"
+                      }`}
+                      onClick={() => handleSelectVideoPreset(preset.id)}
+                    >
+                      {preset.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div class="flex flex-col gap-2 pt-1">
                 <button
                   type="button"

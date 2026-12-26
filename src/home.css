@@ -167,9 +167,13 @@
     width: 100% !important;
     height: 100% !important;
     object-fit: contain;
-    image-rendering: pixelated;
+    image-rendering: auto;
     outline: none;
     touch-action: none;
+  }
+
+  .game__screen--pixelated .arcade-canvas-host canvas {
+    image-rendering: pixelated;
   }
 
   .game__screen--fill .arcade-canvas-host canvas {
