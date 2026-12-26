@@ -898,13 +898,31 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
       if (e.code === "F5") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        handleSaveSlot(1);
+        if (!e.repeat) {
+          handleSaveSlot(selectedSlot);
+        }
         return;
       }
-      if (e.code === "F8") {
+      if (e.code === "F6" || e.code === "F8") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        handleLoadSlot(1);
+        if (!e.repeat) {
+          handleLoadSlot(selectedSlot);
+        }
+        return;
+      }
+      if (e.code === "F7") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) {
+          const nextSlot = ((selectedSlot % 3) + 1) as 1 | 2 | 3;
+          setSelectedSlot(nextSlot);
+          const hasData = slots.some((s) => s.slot === nextSlot);
+          showToast(
+            `💾 현재 슬롯: 슬롯 ${nextSlot} (${hasData ? "저장됨" : "비어 있음"})`,
+            1600,
+          );
+        }
         return;
       }
       if (
@@ -1017,8 +1035,11 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     keyConfig,
     mapGameButton,
     rebindingAction,
+    selectedSlot,
     showControlsModal,
     showExitConfirm,
+    showToast,
+    slots,
   ]);
 
   const handleTouchDown = useCallback(
@@ -1419,12 +1440,12 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
             </span>
           </button>
 
-          {/* Quick Save / Load Slot 1 */}
+          {/* Quick Save / Load Current Slot */}
           <button
             type="button"
             class="game__header__item"
-            title="슬롯 1 빠른 저장 (F5)"
-            onClick={() => handleSaveSlot(1)}
+            title={`슬롯 ${selectedSlot} 빠른 저장 (F5)`}
+            onClick={() => handleSaveSlot(selectedSlot)}
           >
             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
@@ -1434,8 +1455,8 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
           <button
             type="button"
             class="game__header__item"
-            title="슬롯 1 빠른 불러오기 (F8)"
-            onClick={() => handleLoadSlot(1)}
+            title={`슬롯 ${selectedSlot} 빠른 불러오기 (F6 / F8)`}
+            onClick={() => handleLoadSlot(selectedSlot)}
           >
             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
@@ -2432,7 +2453,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
             <div class="text-[11px] text-gray-400 leading-relaxed pt-2 border-t border-gray-800 space-y-1.5">
               <div>
-                • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">Esc</kbd>/<kbd class="kbd">P</kbd> 정지 메뉴<br />
+                • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd> 현재 슬롯 저장 · <kbd class="kbd">F6</kbd>/<kbd class="kbd">F8</kbd> 현재 슬롯 로드 · <kbd class="kbd">F7</kbd> 슬롯 전환 · <kbd class="kbd">Esc</kbd>/<kbd class="kbd">P</kbd> 정지 메뉴<br />
                 • 편의 키: <kbd class="kbd">H</kbd>/<kbd class="kbd">T</kbd> ⚡ 공격 연타 (홀드) · <kbd class="kbd">G</kbd>/<kbd class="kbd">R</kbd> 🌀 레버 360° 돌리기 (홀드)
               </div>
               <div class="rounded-lg bg-gray-950/90 border border-gray-800 px-3 py-2 text-gray-300">
