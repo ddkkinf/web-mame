@@ -1843,7 +1843,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 <div class="text-[10px] font-semibold text-gray-400 mb-1.5 px-0.5">
                   🎨 화질 필터 ({VIDEO_QUALITY_PRESET_MAP[videoPreset].shortLabel})
                 </div>
-                <div class="grid grid-cols-3 gap-1">
+                <div class="grid grid-cols-2 gap-1">
                   {VIDEO_QUALITY_PRESETS.map((preset) => (
                     <button
                       key={preset.id}

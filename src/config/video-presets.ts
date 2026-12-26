@@ -1,9 +1,4 @@
-export type VideoQualityPresetId =
-  | "xbrz"
-  | "sharp"
-  | "crt"
-  | "bilinear"
-  | "pixel";
+export type VideoQualityPresetId = "sharp" | "crt" | "bilinear" | "pixel";
 
 export interface VideoQualityPreset {
   id: VideoQualityPresetId;
@@ -17,19 +12,10 @@ export interface VideoQualityPreset {
 
 export const VIDEO_QUALITY_PRESETS: VideoQualityPreset[] = [
   {
-    id: "xbrz",
-    label: "🎨 HD 업스케일 (xBRZ)",
-    shortLabel: "HD 업스케일",
-    description: "도트 계단 현상을 부드러운 고해상도 그래픽으로 보정 (추천)",
-    shader: "xbrz/xbrz-freescale",
-    smooth: false,
-    pixelatedCanvas: false,
-  },
-  {
     id: "sharp",
     label: "✨ 선명한 도트 (Sharp)",
     shortLabel: "선명한 도트",
-    description: "픽셀 일렁임 없이 선명하고 균일한 도트 화질",
+    description: "픽셀 일렁임 없이 선명하고 균일한 고화질 도트 (기본 추천)",
     shader: "interpolation/sharp-bilinear",
     smooth: false,
     pixelatedCanvas: false,
@@ -47,7 +33,7 @@ export const VIDEO_QUALITY_PRESETS: VideoQualityPreset[] = [
     id: "bilinear",
     label: "💧 부드러운 필터",
     shortLabel: "부드럽게",
-    description: "가벼운 바이리니어 필터링 (저사양 기기 권장)",
+    description: "가벼운 바이리니어 필터링 (셰이더 없이 매끄럽게)",
     smooth: true,
     pixelatedCanvas: false,
   },
@@ -65,11 +51,10 @@ export const VIDEO_QUALITY_PRESET_MAP: Record<
   VideoQualityPresetId,
   VideoQualityPreset
 > = {
-  xbrz: VIDEO_QUALITY_PRESETS[0],
-  sharp: VIDEO_QUALITY_PRESETS[1],
-  crt: VIDEO_QUALITY_PRESETS[2],
-  bilinear: VIDEO_QUALITY_PRESETS[3],
-  pixel: VIDEO_QUALITY_PRESETS[4],
+  sharp: VIDEO_QUALITY_PRESETS[0],
+  crt: VIDEO_QUALITY_PRESETS[1],
+  bilinear: VIDEO_QUALITY_PRESETS[2],
+  pixel: VIDEO_QUALITY_PRESETS[3],
 };
 
 const VIDEO_PRESET_STORAGE_KEY = "web-mame-video-preset";
@@ -83,7 +68,7 @@ export function loadVideoQualityPreset(): VideoQualityPresetId {
   } catch {
     // Ignore storage errors
   }
-  return "xbrz";
+  return "sharp";
 }
 
 export function saveVideoQualityPreset(id: VideoQualityPresetId): void {

@@ -107,12 +107,12 @@ export async function launchArcadeEmulator(
     canvas,
     core,
     source,
-    videoPreset = "xbrz",
+    videoPreset = "sharp",
     onProgress,
     onCoreError,
   } = options;
   const quality =
-    VIDEO_QUALITY_PRESET_MAP[videoPreset] ?? VIDEO_QUALITY_PRESET_MAP.xbrz;
+    VIDEO_QUALITY_PRESET_MAP[videoPreset] ?? VIDEO_QUALITY_PRESET_MAP.sharp;
 
   const romFile = await source.loadRomFile(onProgress);
   const biosFiles = await source.loadBiosFiles(onProgress);
