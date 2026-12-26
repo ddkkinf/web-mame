@@ -110,6 +110,19 @@
     @apply fixed inset-0 w-full h-full flex items-stretch flex-col landscape:flex-row select-none bg-black overflow-hidden;
   }
 
+  .game--css-rotate {
+    width: 100vh !important;
+    height: 100vw !important;
+    width: 100dvh !important;
+    height: 100dvw !important;
+    top: 50% !important;
+    left: 50% !important;
+    right: auto !important;
+    bottom: auto !important;
+    transform: translate(-50%, -50%) rotate(90deg);
+    transform-origin: center center;
+  }
+
   .game__header {
     @apply relative flex grow-0 shrink-0 items-stretch flex-col landscape:flex-row z-30;
   }

@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  enterFullscreenAndLock,
+  isMobileViewport,
+} from "../utils/screen-orientation";
+import {
   ARCADE_CORES,
   ARCADE_CORE_MAP,
   ArcadeCoreId,
@@ -890,6 +894,13 @@ export function Launcher({ onSelectGame }: LauncherProps) {
         ? (override as ArcadeCoreId)
         : game.core;
     const effectiveGame: ArcadeGameConfig = { ...game, core: effectiveCore };
+    const isVertical = Boolean(
+      effectiveGame.vertical ??
+        lookupKnownArcadeRom(effectiveGame.romName)?.vertical,
+    );
+    if (isMobileViewport()) {
+      void enterFullscreenAndLock(isVertical ? "portrait" : "landscape");
+    }
     onSelectGame({
       game: effectiveGame,
       source: resolveRuntimeSource(effectiveGame),
@@ -938,6 +949,13 @@ export function Launcher({ onSelectGame }: LauncherProps) {
       core: customCore,
     });
     setShowCustomModal(false);
+    if (isMobileViewport()) {
+      const isVertical = Boolean(
+        session.game.vertical ??
+          lookupKnownArcadeRom(session.game.romName)?.vertical,
+      );
+      void enterFullscreenAndLock(isVertical ? "portrait" : "landscape");
+    }
     onSelectGame(session);
   };
 

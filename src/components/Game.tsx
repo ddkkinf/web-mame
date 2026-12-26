@@ -34,6 +34,14 @@ import {
   ArcadeButtonId,
   ArcadeTouchControls,
 } from "./ArcadeTouchControls";
+import {
+  GameOrientation,
+  enterFullscreenAndLock,
+  getCurrentViewportOrientation,
+  isMobileViewport,
+  lockScreenOrientation,
+  unlockScreenOrientation,
+} from "../utils/screen-orientation";
 
 function detectTouchPrimaryDevice(): boolean {
   if (typeof window === "undefined") return false;
@@ -100,7 +108,12 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     () => Boolean(game.vertical ?? lookupKnownArcadeRom(game.romName)?.vertical),
     [game.romName, game.vertical],
   );
-  const targetOrientation = isVerticalGame ? "portrait" : "landscape";
+  const targetOrientation: GameOrientation = isVerticalGame
+    ? "portrait"
+    : "landscape";
+  const [viewportOrientation, setViewportOrientation] =
+    useState<GameOrientation>(() => getCurrentViewportOrientation());
+  const [cssRotated, setCssRotated] = useState(false);
   const gameCheats = useMemo(
     () => lookupArcadeCheats(game.romShortName),
     [game.romShortName],
@@ -276,43 +289,33 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   }, [game, source, activeCore, refreshSlots, showToast]);
 
   const lockGameOrientation = useCallback(async () => {
-    try {
-      const orientation = window.screen?.orientation as
-        | (ScreenOrientation & { lock?: (o: string) => Promise<void> })
-        | undefined;
-      if (orientation && typeof orientation.lock === "function") {
-        await orientation.lock(targetOrientation);
-      }
-    } catch {
-      // Orientation lock requires fullscreen/PWA on some mobile browsers
-    }
+    return lockScreenOrientation(targetOrientation);
   }, [targetOrientation]);
 
   const unlockGameOrientation = useCallback(() => {
-    try {
-      const orientation = window.screen?.orientation as
-        | (ScreenOrientation & { unlock?: () => void })
-        | undefined;
-      orientation?.unlock?.();
-    } catch {
-      // Ignore
-    }
+    unlockScreenOrientation();
   }, []);
 
-  const requestMaximizeScreen = useCallback(async () => {
-    try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
+  const requestMaximizeScreen = useCallback(
+    async (allowCssFallback = false) => {
+      const { fullscreen, locked } =
+        await enterFullscreenAndLock(targetOrientation);
+      pendingFullscreenRef.current = !fullscreen;
+      if (locked) {
+        setCssRotated(false);
+        return true;
       }
-      pendingFullscreenRef.current = false;
-      await lockGameOrientation();
-      return true;
-    } catch {
-      pendingFullscreenRef.current = true;
-      await lockGameOrientation();
-      return false;
-    }
-  }, [lockGameOrientation]);
+      if (
+        allowCssFallback &&
+        isMobileViewport() &&
+        getCurrentViewportOrientation() !== targetOrientation
+      ) {
+        setCssRotated((prev) => !prev);
+      }
+      return fullscreen;
+    },
+    [targetOrientation],
+  );
 
   // Save SRAM automatically before leaving (with short timeout so Exit never hangs)
   const performExit = useCallback(async () => {
@@ -413,11 +416,23 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
   // Lock screen orientation based on game type (portrait for vertical shmups, landscape for horizontal games)
   useEffect(() => {
+    const syncViewportOrientation = () => {
+      const current = getCurrentViewportOrientation();
+      setViewportOrientation(current);
+      if (current === targetOrientation) {
+        setCssRotated(false);
+      }
+    };
+    syncViewportOrientation();
     lockGameOrientation();
+    window.addEventListener("resize", syncViewportOrientation);
+    window.addEventListener("orientationchange", syncViewportOrientation);
     return () => {
+      window.removeEventListener("resize", syncViewportOrientation);
+      window.removeEventListener("orientationchange", syncViewportOrientation);
       unlockGameOrientation();
     };
-  }, [lockGameOrientation, unlockGameOrientation]);
+  }, [lockGameOrientation, targetOrientation, unlockGameOrientation]);
 
   // Fullscreen listener (re-apply orientation lock right after entering fullscreen for Android Chrome)
   useEffect(() => {
@@ -1151,9 +1166,14 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
   const slotMap = new Map(slots.map((s) => [s.slot, s]));
 
+  const isOrientationMismatch =
+    isMobileViewport() &&
+    viewportOrientation !== targetOrientation &&
+    !cssRotated;
+
   return (
     <div
-      class={`game ${isVerticalGame ? "game--vertical" : "game--horizontal"} ${hideChrome ? "game--immersive" : ""}`}
+      class={`game ${isVerticalGame ? "game--vertical" : "game--horizontal"} ${hideChrome ? "game--immersive" : ""} ${cssRotated ? "game--css-rotate" : ""}`}
     >
       {/* Navigation Sidebar (Landscape) / Top Bar (Portrait) — hidden in gamepad immersive mode */}
       {(!hideChrome || isLoading || Boolean(bootError)) && (
@@ -1535,7 +1555,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                   setHideChrome(true);
                   setShowKeyHintBar(false);
                   setShowCheatPanel(false);
-                  requestMaximizeScreen();
+                  requestMaximizeScreen(true);
                 }}
               >
                 <span>🖥️</span>
@@ -1601,7 +1621,34 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
             >
               ✕ 종료
             </button>
+            {cssRotated && (
+              <button
+                type="button"
+                class="px-2.5 py-1.5 rounded-full bg-amber-500/85 border border-amber-300/70 text-gray-950 text-[11px] font-bold shadow-lg backdrop-blur-sm"
+                title="강제 회전 해제"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCssRotated(false);
+                }}
+              >
+                🔄 회전 해제
+              </button>
+            )}
           </div>
+        )}
+
+        {/* One-tap Orientation / Fullscreen Button when mobile viewport doesn't match game orientation */}
+        {isOrientationMismatch && !isLoading && !bootError && !showExitConfirm && (
+          <button
+            type="button"
+            class="absolute top-2 right-2 z-30 px-3 py-1.5 rounded-full bg-amber-500/90 hover:bg-amber-400 text-gray-950 text-[11px] font-extrabold shadow-xl border border-amber-200/70 backdrop-blur-sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              requestMaximizeScreen(true);
+            }}
+          >
+            🔄 {isVerticalGame ? "세로 화면 고정" : "가로 화면 전환"}
+          </button>
         )}
 
         {/* Subtle CRT Scanlines Overlay */}
