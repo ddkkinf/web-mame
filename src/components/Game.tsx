@@ -110,6 +110,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [isSavingBeforeExit, setIsSavingBeforeExit] = useState(false);
   const [slotBusy, setSlotBusy] = useState<"saving" | "loading" | null>(null);
+  const [selectedSlot, setSelectedSlot] = useState<1 | 2 | 3>(1);
   const [pauseTransparent, setPauseTransparent] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("web-mame-pause-transparent") === "1";
@@ -437,30 +438,38 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     }
   }, [isSavingBeforeExit]);
 
-  const handleSaveAndExit = useCallback(async () => {
-    if (isSavingBeforeExit || isExitingRef.current) return;
-    const inst = nostalgistRef.current;
-    if (!inst) {
-      performExit();
-      return;
-    }
-    setIsSavingBeforeExit(true);
-    try {
-      const result = await Promise.race([
-        inst.saveState(),
-        new Promise<null>((r) => window.setTimeout(() => r(null), 4000)),
-      ]);
-      if (result) {
-        await Promise.race([
-          source.saveSaveState(activeCore, 1, result.state, result.thumbnail),
-          new Promise<void>((r) => window.setTimeout(r, 4000)),
-        ]);
+  const handleSaveAndExit = useCallback(
+    async (slot: number = selectedSlot) => {
+      if (isSavingBeforeExit || isExitingRef.current) return;
+      const inst = nostalgistRef.current;
+      if (!inst) {
+        performExit();
+        return;
       }
-    } catch (err) {
-      console.warn("[web-mame] save before exit failed:", err);
-    }
-    await performExit();
-  }, [activeCore, isSavingBeforeExit, performExit, source]);
+      setIsSavingBeforeExit(true);
+      try {
+        const result = await Promise.race([
+          inst.saveState(),
+          new Promise<null>((r) => window.setTimeout(() => r(null), 4000)),
+        ]);
+        if (result) {
+          await Promise.race([
+            source.saveSaveState(
+              activeCore,
+              slot,
+              result.state,
+              result.thumbnail,
+            ),
+            new Promise<void>((r) => window.setTimeout(r, 4000)),
+          ]);
+        }
+      } catch (err) {
+        console.warn("[web-mame] save before exit failed:", err);
+      }
+      await performExit();
+    },
+    [activeCore, isSavingBeforeExit, performExit, selectedSlot, source],
+  );
 
   // Lock screen orientation based on game type (portrait for vertical shmups, landscape for horizontal games)
   useEffect(() => {
@@ -1936,7 +1945,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               onClick={() => setPauseMenuHidden(true)}
             >
               <div
-                class={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl text-center space-y-3 transition-all duration-200 ease-out ${
+                class={`w-full max-w-xs max-h-[92vh] overflow-y-auto rounded-2xl border p-4 shadow-2xl text-center space-y-2.5 transition-all duration-200 ease-out ${
                   pauseMenuHidden
                     ? "scale-95 translate-y-1 opacity-0"
                     : pauseTransparent
@@ -2014,38 +2023,81 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                     ))}
                   </div>
                 </div>
+                <div
+                  class={`rounded-xl border p-2 text-left ${
+                    pauseTransparent
+                      ? "border-white/15 bg-gray-950/40"
+                      : "border-gray-800 bg-gray-950/80"
+                  }`}
+                >
+                  <div class="text-[10px] font-semibold text-gray-400 mb-1.5 px-0.5">
+                    💾 저장 슬롯 선택
+                  </div>
+                  <div class="grid grid-cols-3 gap-1">
+                    {([1, 2, 3] as const).map((slot) => {
+                      const meta = slotMap.get(slot);
+                      const active = selectedSlot === slot;
+                      return (
+                        <button
+                          key={slot}
+                          type="button"
+                          disabled={isSavingBeforeExit || Boolean(slotBusy)}
+                          class={`px-1.5 py-1.5 rounded-lg border text-center transition-colors ${
+                            active
+                              ? "border-sky-400 bg-sky-500/25 text-sky-100"
+                              : "border-gray-800 bg-gray-900/80 text-gray-300 hover:bg-gray-800"
+                          }`}
+                          onClick={() => setSelectedSlot(slot)}
+                        >
+                          <div class="text-[11px] font-bold leading-tight">
+                            슬롯 {slot}
+                          </div>
+                          <div class="text-[9px] text-gray-400 truncate mt-0.5">
+                            {meta ? formatSlotTime(meta.updatedAt) || "저장됨" : "비어 있음"}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div class="flex flex-col gap-2 pt-1">
                   <button
                     type="button"
                     disabled={isSavingBeforeExit || Boolean(slotBusy)}
                     class="w-full py-2 rounded-xl bg-gray-800/90 hover:bg-gray-700 disabled:opacity-50 text-gray-100 text-xs font-semibold"
-                    onClick={() => handleSaveSlot(1)}
+                    onClick={() => handleSaveSlot(selectedSlot)}
                   >
-                    {slotBusy === "saving" ? "💾 저장 중..." : "💾 저장"}
+                    {slotBusy === "saving"
+                      ? `💾 슬롯 ${selectedSlot} 저장 중...`
+                      : `💾 슬롯 ${selectedSlot} 저장`}
                   </button>
                   <button
                     type="button"
                     disabled={
                       isSavingBeforeExit ||
                       Boolean(slotBusy) ||
-                      !slotMap.has(1)
+                      !slotMap.has(selectedSlot)
                     }
                     class={`w-full py-2 rounded-xl text-xs font-semibold ${
-                      slotMap.has(1)
+                      slotMap.has(selectedSlot)
                         ? "bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 disabled:opacity-60 text-sky-200"
                         : "bg-gray-800/60 text-gray-500 cursor-not-allowed"
                     }`}
-                    onClick={() => handleLoadSlot(1)}
+                    onClick={() => handleLoadSlot(selectedSlot)}
                   >
-                    {slotBusy === "loading" ? "📂 불러오는 중..." : "📂 로드"}
+                    {slotBusy === "loading"
+                      ? `📂 슬롯 ${selectedSlot} 불러오는 중...`
+                      : `📂 슬롯 ${selectedSlot} 로드`}
                   </button>
                   <button
                     type="button"
                     disabled={isSavingBeforeExit || Boolean(slotBusy)}
                     class="w-full py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 disabled:opacity-50 text-emerald-200 text-xs font-bold"
-                    onClick={handleSaveAndExit}
+                    onClick={() => handleSaveAndExit(selectedSlot)}
                   >
-                    {isSavingBeforeExit ? "💾 저장 중..." : "💾 저장 후 종료"}
+                    {isSavingBeforeExit
+                      ? "💾 저장 중..."
+                      : `💾 슬롯 ${selectedSlot} 저장 후 종료`}
                   </button>
                   <button
                     type="button"
@@ -2085,18 +2137,18 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               <div class="text-xs text-gray-400 leading-relaxed">
                 <span class="font-semibold text-gray-200">{game.title}</span>
                 <br />
-                종료하기 전에 현재 진행 상태를 슬롯 1에 저장할까요?
+                종료하기 전에 현재 진행 상태를 슬롯 {selectedSlot}에 저장할까요?
               </div>
               <div class="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
                   disabled={isSavingBeforeExit}
                   class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-gray-950 text-xs font-extrabold shadow"
-                  onClick={handleSaveAndExit}
+                  onClick={() => handleSaveAndExit(selectedSlot)}
                 >
                   {isSavingBeforeExit
                     ? "💾 저장 중..."
-                    : "💾 저장 후 종료 (슬롯 1)"}
+                    : `💾 저장 후 종료 (슬롯 ${selectedSlot})`}
                 </button>
                 <button
                   type="button"
