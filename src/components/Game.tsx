@@ -1893,11 +1893,18 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
         {/* Paused Overlay */}
         {isPaused && !isLoading && !bootError && !showExitConfirm && (
-          pauseMenuHidden ? (
-            <div class="absolute top-3 right-3 z-30 flex items-center gap-1.5">
+          <>
+            {/* Compact corner pill while peeking at the paused screen */}
+            <div
+              class={`absolute top-3 right-3 z-30 flex items-center gap-1.5 transition-all duration-200 ease-out ${
+                pauseMenuHidden
+                  ? "opacity-100 translate-y-0 pointer-events-auto"
+                  : "opacity-0 -translate-y-2 pointer-events-none"
+              }`}
+            >
               <button
                 type="button"
-                class="px-3 py-1.5 rounded-full bg-gray-900/75 hover:bg-gray-900 border border-amber-400/50 text-amber-200 text-xs font-bold shadow-xl backdrop-blur-sm"
+                class="px-3 py-1.5 rounded-full bg-gray-900/80 hover:bg-gray-900 border border-amber-400/50 text-amber-200 text-xs font-bold shadow-xl backdrop-blur-sm"
                 onClick={(e) => {
                   e.stopPropagation();
                   setPauseMenuHidden(false);
@@ -1907,7 +1914,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               </button>
               <button
                 type="button"
-                class="px-3 py-1.5 rounded-full bg-amber-500/85 hover:bg-amber-400 text-gray-950 text-xs font-extrabold shadow-xl"
+                class="px-3 py-1.5 rounded-full bg-amber-500/90 hover:bg-amber-400 text-gray-950 text-xs font-extrabold shadow-xl"
                 onClick={(e) => {
                   e.stopPropagation();
                   handleTogglePause();
@@ -1916,20 +1923,25 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 ▶ 계속
               </button>
             </div>
-          ) : (
+
+            {/* Full pause menu modal with smooth fade/scale transition */}
             <div
-              class={`absolute inset-0 z-30 flex items-center justify-center p-4 transition-all ${
-                pauseTransparent
-                  ? "bg-transparent"
-                  : "bg-black/65 backdrop-blur-sm"
+              class={`absolute inset-0 z-30 flex items-center justify-center p-4 transition-all duration-200 ease-out ${
+                pauseMenuHidden
+                  ? "opacity-0 pointer-events-none bg-transparent"
+                  : pauseTransparent
+                    ? "opacity-100 pointer-events-auto bg-transparent"
+                    : "opacity-100 pointer-events-auto bg-black/65 backdrop-blur-sm"
               }`}
               onClick={() => setPauseMenuHidden(true)}
             >
               <div
-                class={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl text-center space-y-3 transition-all ${
-                  pauseTransparent
-                    ? "border-white/25 bg-gray-950/35 opacity-55 hover:opacity-95"
-                    : "border-gray-700 bg-gray-900/95"
+                class={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl text-center space-y-3 transition-all duration-200 ease-out ${
+                  pauseMenuHidden
+                    ? "scale-95 translate-y-1 opacity-0"
+                    : pauseTransparent
+                      ? "scale-100 translate-y-0 border-white/25 bg-gray-950/35 opacity-55 hover:opacity-95"
+                      : "scale-100 translate-y-0 border-gray-700 bg-gray-900/95 opacity-100"
                 }`}
                 onClick={(e) => e.stopPropagation()}
               >
@@ -2054,7 +2066,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 </div>
               </div>
             </div>
-          )
+          </>
         )}
 
         {/* Exit Confirmation Modal (Ask whether to save before exiting) */}
