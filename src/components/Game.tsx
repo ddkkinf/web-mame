@@ -1719,26 +1719,53 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               <div class="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
-                  class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-gray-950 text-xs font-extrabold shadow"
-                  onClick={handleTogglePause}
-                >
-                  ▶ 계속하기
-                </button>
-                <button
-                  type="button"
-                  class="w-full py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-100 text-xs font-semibold"
+                  disabled={isSavingBeforeExit}
+                  class="w-full py-2 rounded-xl bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-gray-100 text-xs font-semibold"
                   onClick={async () => {
                     await handleSaveSlot(1);
                   }}
                 >
-                  💾 슬롯 1 저장
+                  💾 저장
                 </button>
                 <button
                   type="button"
-                  class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 text-xs font-bold"
-                  onClick={handleRequestExit}
+                  disabled={isSavingBeforeExit || !slotMap.has(1)}
+                  class={`w-full py-2 rounded-xl text-xs font-semibold ${
+                    slotMap.has(1)
+                      ? "bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 text-sky-200"
+                      : "bg-gray-800/60 text-gray-500 cursor-not-allowed"
+                  }`}
+                  onClick={async () => {
+                    await handleLoadSlot(1);
+                    nostalgistRef.current?.resume();
+                    setIsPaused(false);
+                  }}
                 >
-                  🚪 게임 종료 (목록으로)
+                  📂 로드
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingBeforeExit}
+                  class="w-full py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 disabled:opacity-50 text-emerald-200 text-xs font-bold"
+                  onClick={handleSaveAndExit}
+                >
+                  {isSavingBeforeExit ? "💾 저장 중..." : "💾 저장 후 종료"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingBeforeExit}
+                  class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-50 text-rose-200 text-xs font-bold"
+                  onClick={performExit}
+                >
+                  🚪 그냥 종료
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingBeforeExit}
+                  class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 text-xs font-extrabold shadow"
+                  onClick={handleTogglePause}
+                >
+                  ▶ 계속 하기
                 </button>
               </div>
             </div>
