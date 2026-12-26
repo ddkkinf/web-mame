@@ -1239,6 +1239,49 @@ export function createGoogleDriveRuntimeSource(
     return `.saves/${game.romShortName}/${core}/${fileName}`;
   }
 
+  const memoryStateCache = new Map<string, Uint8Array>();
+
+  const stateCacheKey = (core: ArcadeCoreId, slot: number) =>
+    `state::${game.id}::${core}::${slot}`;
+  const memoryStateKey = (core: ArcadeCoreId, slot: number) =>
+    `${core}:${slot}`;
+
+  async function warmStateSlotInBackground(
+    core: ArcadeCoreId,
+    slot: number,
+    remoteMeta: DriveFileMeta,
+  ): Promise<void> {
+    const memKey = memoryStateKey(core, slot);
+    if (memoryStateCache.has(memKey)) return;
+    const idbKey = stateCacheKey(core, slot);
+    try {
+      const cached = await getCachedDriveFile(idbKey);
+      if (
+        cached &&
+        cached.bytes.byteLength > 0 &&
+        ((remoteMeta.md5Checksum &&
+          cached.md5Checksum === remoteMeta.md5Checksum) ||
+          (remoteMeta.modifiedTime &&
+            cached.modifiedTime === remoteMeta.modifiedTime))
+      ) {
+        memoryStateCache.set(memKey, cached.bytes);
+        return;
+      }
+      const remoteBytes = await downloadDriveFileBytes(remoteMeta.id);
+      memoryStateCache.set(memKey, remoteBytes);
+      await putCachedDriveFile({
+        key: idbKey,
+        fileId: remoteMeta.id,
+        md5Checksum: remoteMeta.md5Checksum,
+        modifiedTime: remoteMeta.modifiedTime,
+        size: remoteBytes.byteLength,
+        bytes: remoteBytes,
+      }).catch(() => undefined);
+    } catch {
+      // Background warm-up is best-effort
+    }
+  }
+
   async function upsertFileInFolder(
     folderId: string,
     fileName: string,
@@ -1534,6 +1577,14 @@ export function createGoogleDriveRuntimeSource(
       core: ArcadeCoreId,
       slot: number,
     ): Promise<Blob | null> {
+      const memKey = memoryStateKey(core, slot);
+      const memBytes = memoryStateCache.get(memKey);
+      if (memBytes && memBytes.byteLength > 0) {
+        return new Blob([memBytes as unknown as BlobPart], {
+          type: "application/octet-stream",
+        });
+      }
+
       try {
         const bytes = await loadAndSyncSaveBytes(
           core,
@@ -1541,10 +1592,20 @@ export function createGoogleDriveRuntimeSource(
           `slot${slot}.png`,
         );
         if (!bytes) return null;
+        memoryStateCache.set(memKey, bytes);
         return new Blob([bytes as unknown as BlobPart], {
           type: "application/octet-stream",
         });
       } catch {
+        const cached = await getCachedDriveFile(stateCacheKey(core, slot)).catch(
+          () => null,
+        );
+        if (cached && cached.bytes.byteLength > 0) {
+          memoryStateCache.set(memKey, cached.bytes);
+          return new Blob([cached.bytes as unknown as BlobPart], {
+            type: "application/octet-stream",
+          });
+        }
         return null;
       }
     },
@@ -1559,6 +1620,9 @@ export function createGoogleDriveRuntimeSource(
       const thumbBytes = thumbnail
         ? new Uint8Array(await thumbnail.arrayBuffer())
         : undefined;
+
+      // Update in-memory cache immediately so subsequent loads are instant
+      memoryStateCache.set(memoryStateKey(core, slot), stateBytes);
 
       const mirror = await getMirrorAccess();
       if (mirror.canWrite && mirror.root) {
@@ -1577,12 +1641,20 @@ export function createGoogleDriveRuntimeSource(
       }
 
       const folderId = await getSavesFolderId(core);
-      await upsertFileInFolder(
+      const savedState = await upsertFileInFolder(
         folderId,
         `slot${slot}.state`,
         stateBytes,
         "application/octet-stream",
       );
+      await putCachedDriveFile({
+        key: stateCacheKey(core, slot),
+        fileId: savedState.id,
+        md5Checksum: savedState.md5Checksum,
+        modifiedTime: savedState.modifiedTime,
+        size: stateBytes.byteLength,
+        bytes: stateBytes,
+      }).catch(() => undefined);
       if (thumbBytes) {
         const savedThumb = await upsertFileInFolder(
           folderId,
@@ -1616,6 +1688,9 @@ export function createGoogleDriveRuntimeSource(
           const stateMeta = children.find(
             (c) => c.name.toLowerCase() === `slot${slot}.state`,
           );
+          if (slot === 1 && stateMeta) {
+            void warmStateSlotInBackground(core, 1, stateMeta);
+          }
           const thumbMeta = children.find(
             (c) => c.name.toLowerCase() === `slot${slot}.png`,
           );

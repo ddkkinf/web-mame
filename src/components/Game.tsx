@@ -109,6 +109,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const [cursorHidden, setCursorHidden] = useState(true);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [isSavingBeforeExit, setIsSavingBeforeExit] = useState(false);
+  const [slotBusy, setSlotBusy] = useState<"saving" | "loading" | null>(null);
   const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
     detectTouchPrimaryDevice(),
   );
@@ -558,7 +559,8 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const handleSaveSlot = useCallback(
     async (slot: number) => {
       const inst = nostalgistRef.current;
-      if (!inst) return;
+      if (!inst || slotBusy) return;
+      setSlotBusy("saving");
       try {
         const result = await inst.saveState();
         await source.saveSaveState(
@@ -575,33 +577,49 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
             ? `저장 실패: ${err.message}`
             : `슬롯 ${slot} 저장에 실패했습니다.`,
         );
+      } finally {
+        setSlotBusy(null);
       }
     },
-    [activeCore, refreshSlots, showToast, source],
+    [activeCore, refreshSlots, showToast, slotBusy, source],
   );
 
   const handleLoadSlot = useCallback(
     async (slot: number) => {
       const inst = nostalgistRef.current;
-      if (!inst) return;
+      if (!inst || slotBusy) return;
+      setSlotBusy("loading");
       try {
         const stateBlob = await source.loadSaveState(activeCore, slot);
         if (!stateBlob) {
           showToast(`슬롯 ${slot}에 저장된 데이터가 없습니다.`);
           return;
         }
+        // IMPORTANT: Resume RetroArch BEFORE sending LOAD_STATE so the main loop
+        // processes the state load immediately instead of stalling while paused.
+        if (isPausedRef.current) {
+          inst.resume();
+          setIsPaused(false);
+          await new Promise<void>((r) =>
+            window.requestAnimationFrame(() => r()),
+          );
+        }
         await inst.loadState(stateBlob);
         setShowMenu(false);
-        showToast(`📂 슬롯 ${slot} 불러오기 완료`);
+        setCursorHidden(true);
+        inst.getCanvas()?.focus();
+        showToast(`📂 슬롯 ${slot} 불러오기 완료`, 1800);
       } catch (err) {
         showToast(
           err instanceof Error
             ? `불러오기 실패: ${err.message}`
             : `슬롯 ${slot} 불러오기에 실패했습니다.`,
         );
+      } finally {
+        setSlotBusy(null);
       }
     },
-    [activeCore, showToast, source],
+    [activeCore, showToast, slotBusy, source],
   );
 
   const handleSaveSramManual = useCallback(async () => {
@@ -1895,33 +1913,31 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
               <div class="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={isSavingBeforeExit}
+                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
                   class="w-full py-2 rounded-xl bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-gray-100 text-xs font-semibold"
-                  onClick={async () => {
-                    await handleSaveSlot(1);
-                  }}
+                  onClick={() => handleSaveSlot(1)}
                 >
-                  💾 저장
+                  {slotBusy === "saving" ? "💾 저장 중..." : "💾 저장"}
                 </button>
                 <button
                   type="button"
-                  disabled={isSavingBeforeExit || !slotMap.has(1)}
+                  disabled={
+                    isSavingBeforeExit ||
+                    Boolean(slotBusy) ||
+                    !slotMap.has(1)
+                  }
                   class={`w-full py-2 rounded-xl text-xs font-semibold ${
                     slotMap.has(1)
-                      ? "bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 text-sky-200"
+                      ? "bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 disabled:opacity-60 text-sky-200"
                       : "bg-gray-800/60 text-gray-500 cursor-not-allowed"
                   }`}
-                  onClick={async () => {
-                    await handleLoadSlot(1);
-                    nostalgistRef.current?.resume();
-                    setIsPaused(false);
-                  }}
+                  onClick={() => handleLoadSlot(1)}
                 >
-                  📂 로드
+                  {slotBusy === "loading" ? "📂 불러오는 중..." : "📂 로드"}
                 </button>
                 <button
                   type="button"
-                  disabled={isSavingBeforeExit}
+                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
                   class="w-full py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 disabled:opacity-50 text-emerald-200 text-xs font-bold"
                   onClick={handleSaveAndExit}
                 >
@@ -1929,7 +1945,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 </button>
                 <button
                   type="button"
-                  disabled={isSavingBeforeExit}
+                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
                   class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-50 text-rose-200 text-xs font-bold"
                   onClick={performExit}
                 >
@@ -1937,7 +1953,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 </button>
                 <button
                   type="button"
-                  disabled={isSavingBeforeExit}
+                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
                   class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 text-xs font-extrabold shadow"
                   onClick={handleTogglePause}
                 >
