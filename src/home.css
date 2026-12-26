@@ -176,6 +176,11 @@
     image-rendering: pixelated;
   }
 
+  .game__screen--hide-cursor,
+  .game__screen--hide-cursor canvas {
+    cursor: none !important;
+  }
+
   .game__screen--fill .arcade-canvas-host canvas {
     object-fit: fill;
   }

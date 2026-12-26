@@ -106,6 +106,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   );
   const [showKeyHintBar, setShowKeyHintBar] = useState(true);
   const [hideChrome, setHideChrome] = useState(false);
+  const [cursorHidden, setCursorHidden] = useState(true);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [isSavingBeforeExit, setIsSavingBeforeExit] = useState(false);
   const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
@@ -167,6 +168,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const nostalgistRef = useRef<Nostalgist | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const cursorTimerRef = useRef<number | null>(null);
   const isExitingRef = useRef(false);
   const pendingFullscreenRef = useRef(false);
   const wasPausedBeforeExitModalRef = useRef(false);
@@ -1265,6 +1267,33 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
   const slotMap = new Map(slots.map((s) => [s.slot, s]));
 
+  const shouldHideCursor =
+    cursorHidden &&
+    !isLoading &&
+    !bootError &&
+    !isPaused &&
+    !showMenu &&
+    !showExitConfirm &&
+    !showControlsModal;
+
+  useEffect(() => {
+    return () => {
+      if (cursorTimerRef.current !== null) {
+        window.clearTimeout(cursorTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleScreenMouseMove = useCallback(() => {
+    if (cursorTimerRef.current !== null) {
+      window.clearTimeout(cursorTimerRef.current);
+    }
+    setCursorHidden(false);
+    cursorTimerRef.current = window.setTimeout(() => {
+      setCursorHidden(true);
+    }, 1500);
+  }, []);
+
   const isOrientationMismatch =
     isMobileViewport() &&
     viewportOrientation !== targetOrientation &&
@@ -1708,12 +1737,14 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
       {/* Main Arcade Screen */}
       <div
-        class={`game__screen ${fillScreen ? "game__screen--fill" : ""} ${VIDEO_QUALITY_PRESET_MAP[videoPreset].pixelatedCanvas ? "game__screen--pixelated" : ""}`}
+        class={`game__screen ${fillScreen ? "game__screen--fill" : ""} ${VIDEO_QUALITY_PRESET_MAP[videoPreset].pixelatedCanvas ? "game__screen--pixelated" : ""} ${shouldHideCursor ? "game__screen--hide-cursor" : ""}`}
+        onMouseMove={handleScreenMouseMove}
         onClick={() => {
           if (showMenu) setShowMenu(false);
           if (pendingFullscreenRef.current) {
             requestMaximizeScreen();
           }
+          setCursorHidden(true);
           nostalgistRef.current?.getCanvas()?.focus();
         }}
       >
