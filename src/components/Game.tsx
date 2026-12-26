@@ -138,12 +138,17 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const [turboMode, setTurboMode] = useState<boolean>(false);
   const [isSpinActive, setIsSpinActive] = useState<boolean>(false);
   const turboModeRef = useRef<boolean>(false);
+  const isPausedRef = useRef<boolean>(false);
+  const handleTogglePauseRef = useRef<() => void>(() => {});
   const turboHoldSourcesRef = useRef<Set<string>>(new Set());
   const spinHoldSourcesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     turboModeRef.current = turboMode;
   }, [turboMode]);
+  useEffect(() => {
+    isPausedRef.current = isPaused;
+  }, [isPaused]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [slots, setSlots] = useState<SaveStateSlotMeta[]>([]);
   const [toast, setToast] = useState<string>("");
@@ -495,6 +500,10 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
     }
   }, [isPaused, showToast]);
 
+  useEffect(() => {
+    handleTogglePauseRef.current = handleTogglePause;
+  }, [handleTogglePause]);
+
   const handleToggleMute = useCallback(() => {
     const inst = nostalgistRef.current;
     if (!inst) return;
@@ -803,10 +812,17 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
         handleLoadSlot(1);
         return;
       }
-      if (e.code === "KeyP" && !e.ctrlKey && !e.altKey && !codeLookup.has("KeyP")) {
+      if (
+        (e.code === "Escape" ||
+          (e.code === "KeyP" && !codeLookup.has("KeyP"))) &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        handleTogglePause();
+        if (!e.repeat) {
+          handleTogglePause();
+        }
         return;
       }
 
@@ -963,6 +979,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
     const STICK_DEADZONE = 0.35;
     const prevPressed = new Set<ArcadeButtonId>();
+    let prevPauseShortcut = false;
     let rafId = 0;
     let lastConnectedId: string | null = null;
 
@@ -1055,6 +1072,33 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
       const inst = nostalgistRef.current;
       if (!gp || !inst || isLoading || bootError || showControlsModal || showExitConfirm) {
+        prevPauseShortcut = false;
+        if (prevPressed.size > 0) {
+          releaseAllGamepadButtons();
+        }
+        rafId = window.requestAnimationFrame(poll);
+        return;
+      }
+
+      // Pause menu shortcut: L3 (10), R3 (11), Home/Guide (16), or Select (8) + Start (9)
+      const selectPressed = isBtnPressed(gp, 8);
+      const startPressed = isBtnPressed(gp, 9);
+      const pauseShortcutPressed =
+        isBtnPressed(gp, 10) ||
+        isBtnPressed(gp, 11) ||
+        isBtnPressed(gp, 16) ||
+        (selectPressed && startPressed);
+
+      if (pauseShortcutPressed && !prevPauseShortcut) {
+        prevPauseShortcut = true;
+        releaseAllGamepadButtons();
+        handleTogglePauseRef.current();
+        rafId = window.requestAnimationFrame(poll);
+        return;
+      }
+      prevPauseShortcut = pauseShortcutPressed;
+
+      if (isPausedRef.current) {
         if (prevPressed.size > 0) {
           releaseAllGamepadButtons();
         }
@@ -2072,7 +2116,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
             <div class="text-[11px] text-gray-400 leading-relaxed pt-2 border-t border-gray-800 space-y-1.5">
               <div>
-                • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">P</kbd> 일시정지<br />
+                • 보조 단축키: <kbd class="kbd">Tab</kbd>/<kbd class="kbd">RShift</kbd> 코인 · <kbd class="kbd">Enter</kbd> 1P 시작 · <kbd class="kbd">F5</kbd>/<kbd class="kbd">F8</kbd> 슬롯 1 저장/로드 · <kbd class="kbd">Esc</kbd>/<kbd class="kbd">P</kbd> 정지 메뉴<br />
                 • 편의 키: <kbd class="kbd">H</kbd>/<kbd class="kbd">T</kbd> ⚡ 공격 연타 (홀드) · <kbd class="kbd">G</kbd>/<kbd class="kbd">R</kbd> 🌀 레버 360° 돌리기 (홀드)
               </div>
               <div class="rounded-lg bg-gray-950/90 border border-gray-800 px-3 py-2 text-gray-300">
@@ -2092,7 +2136,7 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
                 </div>
                 <div class="text-[11px] text-gray-400">
                   이동: 십자키 / 좌측 스틱 · 버튼 1~4: <kbd class="kbd">X</kbd> <kbd class="kbd">A</kbd> <kbd class="kbd">Y</kbd> <kbd class="kbd">B</kbd> · 버튼 5~6: <kbd class="kbd">L1</kbd> <kbd class="kbd">R1</kbd> · 코인: <kbd class="kbd">Select</kbd> · 시작: <kbd class="kbd">Start</kbd><br />
-                  <span class="text-amber-300">⚡ 연타: <kbd class="kbd">R2</kbd> 홀드</span> · <span class="text-sky-300">🌀 레버 돌리기: <kbd class="kbd">L2</kbd> 홀드</span>
+                  <span class="text-amber-300">⚡ 연타: <kbd class="kbd">R2</kbd> 홀드</span> · <span class="text-sky-300">🌀 레버 돌리기: <kbd class="kbd">L2</kbd> 홀드</span> · <span class="text-rose-300">⏸ 정지 메뉴: <kbd class="kbd">L3</kbd>/<kbd class="kbd">R3</kbd> 또는 <kbd class="kbd">Select</kbd>+<kbd class="kbd">Start</kbd></span>
                 </div>
               </div>
             </div>
