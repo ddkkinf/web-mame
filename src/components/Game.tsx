@@ -110,6 +110,14 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [isSavingBeforeExit, setIsSavingBeforeExit] = useState(false);
   const [slotBusy, setSlotBusy] = useState<"saving" | "loading" | null>(null);
+  const [pauseTransparent, setPauseTransparent] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("web-mame-pause-transparent") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [pauseMenuHidden, setPauseMenuHidden] = useState(false);
   const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
     detectTouchPrimaryDevice(),
   );
@@ -160,6 +168,9 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
   }, [turboMode]);
   useEffect(() => {
     isPausedRef.current = isPaused;
+    if (!isPaused) {
+      setPauseMenuHidden(false);
+    }
   }, [isPaused]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [slots, setSlots] = useState<SaveStateSlotMeta[]>([]);
@@ -1882,86 +1893,168 @@ export function Game({ game, source, onExit, onCoreChanged }: GameProps) {
 
         {/* Paused Overlay */}
         {isPaused && !isLoading && !bootError && !showExitConfirm && (
-          <div class="absolute inset-0 z-30 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
-            <div class="w-full max-w-xs rounded-2xl border border-gray-700 bg-gray-900/95 p-5 shadow-2xl text-center space-y-3">
-              <div class="text-base font-extrabold text-amber-300">
-                ⏸ 일시 정지
-              </div>
-              <div class="text-xs text-gray-400 truncate">{game.title}</div>
-              <div class="rounded-xl border border-gray-800 bg-gray-950/80 p-2 text-left">
-                <div class="text-[10px] font-semibold text-gray-400 mb-1.5 px-0.5">
-                  🎨 화질 필터 ({VIDEO_QUALITY_PRESET_MAP[videoPreset].shortLabel})
-                </div>
-                <div class="grid grid-cols-2 gap-1">
-                  {VIDEO_QUALITY_PRESETS.map((preset) => (
+          pauseMenuHidden ? (
+            <div class="absolute top-3 right-3 z-30 flex items-center gap-1.5">
+              <button
+                type="button"
+                class="px-3 py-1.5 rounded-full bg-gray-900/75 hover:bg-gray-900 border border-amber-400/50 text-amber-200 text-xs font-bold shadow-xl backdrop-blur-sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPauseMenuHidden(false);
+                }}
+              >
+                ⏸ 메뉴 보이기
+              </button>
+              <button
+                type="button"
+                class="px-3 py-1.5 rounded-full bg-amber-500/85 hover:bg-amber-400 text-gray-950 text-xs font-extrabold shadow-xl"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleTogglePause();
+                }}
+              >
+                ▶ 계속
+              </button>
+            </div>
+          ) : (
+            <div
+              class={`absolute inset-0 z-30 flex items-center justify-center p-4 transition-all ${
+                pauseTransparent
+                  ? "bg-transparent"
+                  : "bg-black/65 backdrop-blur-sm"
+              }`}
+              onClick={() => setPauseMenuHidden(true)}
+            >
+              <div
+                class={`w-full max-w-xs rounded-2xl border p-5 shadow-2xl text-center space-y-3 transition-all ${
+                  pauseTransparent
+                    ? "border-white/25 bg-gray-950/35 opacity-55 hover:opacity-95"
+                    : "border-gray-700 bg-gray-900/95"
+                }`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="text-base font-extrabold text-amber-300">
+                    ⏸ 일시 정지
+                  </div>
+                  <div class="flex items-center gap-1">
                     <button
-                      key={preset.id}
                       type="button"
-                      disabled={isSavingBeforeExit}
-                      class={`px-1.5 py-1 rounded-lg text-[10px] font-bold border transition-colors truncate ${
-                        videoPreset === preset.id
-                          ? "border-amber-400 bg-amber-500/25 text-amber-200"
-                          : "border-gray-800 bg-gray-900 text-gray-300 hover:bg-gray-800"
+                      class={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                        pauseTransparent
+                          ? "border-sky-400/70 bg-sky-500/25 text-sky-200"
+                          : "border-gray-700 bg-gray-800/80 text-gray-300 hover:bg-gray-700"
                       }`}
-                      onClick={() => handleSelectVideoPreset(preset.id)}
+                      title="정지 메뉴 투명도 전환"
+                      onClick={() => {
+                        setPauseTransparent((prev) => {
+                          const next = !prev;
+                          try {
+                            window.localStorage.setItem(
+                              "web-mame-pause-transparent",
+                              next ? "1" : "0",
+                            );
+                          } catch {
+                            // Ignore
+                          }
+                          return next;
+                        });
+                      }}
                     >
-                      {preset.shortLabel}
+                      {pauseTransparent ? "👁 불투명" : "👁 투명"}
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      class="px-2 py-1 rounded-lg text-[10px] font-bold border border-gray-700 bg-gray-800/80 hover:bg-gray-700 text-gray-300"
+                      title="정지 화면 전체 보기 (메뉴 잠시 숨기기)"
+                      onClick={() => setPauseMenuHidden(true)}
+                    >
+                      화면 보기
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div class="flex flex-col gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
-                  class="w-full py-2 rounded-xl bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-gray-100 text-xs font-semibold"
-                  onClick={() => handleSaveSlot(1)}
-                >
-                  {slotBusy === "saving" ? "💾 저장 중..." : "💾 저장"}
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    isSavingBeforeExit ||
-                    Boolean(slotBusy) ||
-                    !slotMap.has(1)
-                  }
-                  class={`w-full py-2 rounded-xl text-xs font-semibold ${
-                    slotMap.has(1)
-                      ? "bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 disabled:opacity-60 text-sky-200"
-                      : "bg-gray-800/60 text-gray-500 cursor-not-allowed"
+                <div class="text-xs text-gray-400 truncate">{game.title}</div>
+                <div
+                  class={`rounded-xl border p-2 text-left ${
+                    pauseTransparent
+                      ? "border-white/15 bg-gray-950/40"
+                      : "border-gray-800 bg-gray-950/80"
                   }`}
-                  onClick={() => handleLoadSlot(1)}
                 >
-                  {slotBusy === "loading" ? "📂 불러오는 중..." : "📂 로드"}
-                </button>
-                <button
-                  type="button"
-                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
-                  class="w-full py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 disabled:opacity-50 text-emerald-200 text-xs font-bold"
-                  onClick={handleSaveAndExit}
-                >
-                  {isSavingBeforeExit ? "💾 저장 중..." : "💾 저장 후 종료"}
-                </button>
-                <button
-                  type="button"
-                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
-                  class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-50 text-rose-200 text-xs font-bold"
-                  onClick={performExit}
-                >
-                  🚪 그냥 종료
-                </button>
-                <button
-                  type="button"
-                  disabled={isSavingBeforeExit || Boolean(slotBusy)}
-                  class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 text-xs font-extrabold shadow"
-                  onClick={handleTogglePause}
-                >
-                  ▶ 계속 하기
-                </button>
+                  <div class="text-[10px] font-semibold text-gray-400 mb-1.5 px-0.5">
+                    🎨 화질 필터 ({VIDEO_QUALITY_PRESET_MAP[videoPreset].shortLabel})
+                  </div>
+                  <div class="grid grid-cols-2 gap-1">
+                    {VIDEO_QUALITY_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={isSavingBeforeExit}
+                        class={`px-1.5 py-1 rounded-lg text-[10px] font-bold border transition-colors truncate ${
+                          videoPreset === preset.id
+                            ? "border-amber-400 bg-amber-500/25 text-amber-200"
+                            : "border-gray-800 bg-gray-900/80 text-gray-300 hover:bg-gray-800"
+                        }`}
+                        onClick={() => handleSelectVideoPreset(preset.id)}
+                      >
+                        {preset.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div class="flex flex-col gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isSavingBeforeExit || Boolean(slotBusy)}
+                    class="w-full py-2 rounded-xl bg-gray-800/90 hover:bg-gray-700 disabled:opacity-50 text-gray-100 text-xs font-semibold"
+                    onClick={() => handleSaveSlot(1)}
+                  >
+                    {slotBusy === "saving" ? "💾 저장 중..." : "💾 저장"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      isSavingBeforeExit ||
+                      Boolean(slotBusy) ||
+                      !slotMap.has(1)
+                    }
+                    class={`w-full py-2 rounded-xl text-xs font-semibold ${
+                      slotMap.has(1)
+                        ? "bg-sky-500/20 hover:bg-sky-500/35 border border-sky-500/40 disabled:opacity-60 text-sky-200"
+                        : "bg-gray-800/60 text-gray-500 cursor-not-allowed"
+                    }`}
+                    onClick={() => handleLoadSlot(1)}
+                  >
+                    {slotBusy === "loading" ? "📂 불러오는 중..." : "📂 로드"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingBeforeExit || Boolean(slotBusy)}
+                    class="w-full py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 disabled:opacity-50 text-emerald-200 text-xs font-bold"
+                    onClick={handleSaveAndExit}
+                  >
+                    {isSavingBeforeExit ? "💾 저장 중..." : "💾 저장 후 종료"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingBeforeExit || Boolean(slotBusy)}
+                    class="w-full py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-50 text-rose-200 text-xs font-bold"
+                    onClick={performExit}
+                  >
+                    🚪 그냥 종료
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingBeforeExit || Boolean(slotBusy)}
+                    class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-gray-950 text-xs font-extrabold shadow"
+                    onClick={handleTogglePause}
+                  >
+                    ▶ 계속 하기
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
+          )
         )}
 
         {/* Exit Confirmation Modal (Ask whether to save before exiting) */}
