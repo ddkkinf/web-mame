@@ -1440,6 +1440,7 @@ export const DEFAULT_ARCADE_SNAP_NAMES: Record<string, string> = {
   ichidant: "Ichidant-R (Puzzle _ Action 2) (English).png",
   logicpr2: "Logic Pro 2 (Japan).png",
   nbbatman: "Ninja Baseball Bat Man (World).png",
+  raiden: "Raiden (set 1).png",
   rastan: "Rastan (US Rev 1).png",
   sandor: "Puzzle _ Action_ Sando-R (J 951114 V1.000).png",
   stadhero: "Stadium Hero (Japan).png",
