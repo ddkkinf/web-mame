@@ -51,17 +51,20 @@ export const ARCADE_RETROARCH_CONFIG: Record<string, string | number | boolean> 
     input_player1_select: "rshift",
     input_player1_start: "enter",
 
-    // Player 2 internal RetroPad targets (coin/start + optional local 2P)
-    input_player2_up: "nul",
-    input_player2_down: "nul",
-    input_player2_left: "nul",
-    input_player2_right: "nul",
-    input_player2_b: "nul",
-    input_player2_a: "nul",
-    input_player2_y: "nul",
-    input_player2_x: "nul",
-    input_player2_l: "nul",
-    input_player2_r: "nul",
+    // Player 2 internal RetroPad targets: share 1P directional & action keys so
+    // both 1P and 2P are controlled simultaneously with the same inputs
+    // (keyboard, virtual pad, gamepad, turbo, and 360° spin).
+    // Coin (select) and Start remain separate so 2P can join on demand.
+    input_player2_up: "up",
+    input_player2_down: "down",
+    input_player2_left: "left",
+    input_player2_right: "right",
+    input_player2_b: "z",
+    input_player2_a: "x",
+    input_player2_y: "a",
+    input_player2_x: "s",
+    input_player2_l: "q",
+    input_player2_r: "w",
     input_player2_select: "backspace",
     input_player2_start: "equals",
   };
