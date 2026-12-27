@@ -839,7 +839,7 @@ export const KNOWN_ARCADE_ROMS: Record<string, KnownArcadeRomEntry> = {
     releaseYear: 1990,
     developer: "Seibu Kaihatsu",
     genre: "종스크롤 슈팅",
-    defaultCore: "fbneo",
+    defaultCore: "mame2003_plus",
     vertical: true,
   },
   batsugun: {
